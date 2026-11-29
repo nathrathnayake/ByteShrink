@@ -1,8 +1,10 @@
 package dev.nath.byteshrink;
 
 import javax.swing.JComponent;
+import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.awt.Container;
@@ -19,6 +21,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CancellationException;
@@ -187,7 +190,7 @@ public final class ArchivePreviewSmokeTest {
     private static void checkPanel(ArchiveService.Preview preview) throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             ArchivePreviewPanel panel = new ArchivePreviewPanel(preview);
-            JTable table = findTable(panel);
+            JTable table = findComponent(panel, JTable.class);
             check(table != null && table.getRowCount() == preview.entries().size() && table.getColumnCount() == 4, "preview table omitted data");
             check(table.getColumnClass(2) == Long.class, "preview table sizes are not numeric");
             for (int row = 0; row < table.getRowCount(); row++) {
@@ -212,14 +215,39 @@ public final class ArchivePreviewSmokeTest {
             }
             String mode = preview.targetBytes() == null ? "Compression: level " + preview.level() : "Compression: levels 0–9";
             check(hasLabelStartingWith(panel, mode), "preview did not explain the compression mode");
+            JTextField filter = findComponent(panel, JTextField.class);
+            JButton clear = findComponent(panel, JButton.class);
+            check(filter != null && clear != null && !clear.isEnabled(), "preview search controls have the wrong initial state");
+            int total = preview.entries().size();
+            var sortKeys = table.getRowSorter().getSortKeys();
+            check(hasLabelStartingWith(panel, total + " of " + total + " entries"), "preview visible-entry count is wrong");
+            filter.setText("SAME (2).TXT");
+            check(table.getRowCount() == 1 && table.getValueAt(0, 0).equals("same (2).txt")
+                    && hasLabelStartingWith(panel, "1 of " + total + " entries"), "preview name search was not literal or case-insensitive");
+            filter.setText(ArchiveText.escape(Path.of("right", "same.txt").toString()).toUpperCase(Locale.ROOT));
+            check(table.getRowCount() == 1 && table.getValueAt(0, 0).equals("same (2).txt"), "preview search did not match the source path");
+            filter.setText("CAFÉ-猫");
+            check(table.getRowCount() == 1 && table.getValueAt(0, 0).equals("source/café-猫.txt"), "preview Unicode search failed");
+            filter.setText("[" + preview.archive());
+            check(table.getRowCount() == 0 && hasLabelStartingWith(panel, "0 of " + total + " entries"), "preview no-match search failed");
+            if (java.io.File.separatorChar == '/') {
+                filter.setText("\\u000A");
+                check(table.getRowCount() == 1, "preview could not search escaped control characters");
+            }
+            clear.doClick();
+            check(filter.getText().isEmpty() && table.getRowCount() == total && !clear.isEnabled()
+                    && hasLabelStartingWith(panel, total + " of " + total + " entries"), "clearing preview search did not restore all rows");
+            check(table.getRowSorter().getSortKeys().equals(sortKeys), "preview search changed the selected sort order");
+            check(table.getModel().getRowCount() == total && preview.entries().size() == total,
+                    "preview search changed the compression plan");
         });
     }
 
-    private static JTable findTable(Container parent) {
+    private static <T extends Component> T findComponent(Container parent, Class<T> type) {
         for (Component child : parent.getComponents()) {
-            if (child instanceof JTable table) return table;
+            if (type.isInstance(child)) return type.cast(child);
             if (child instanceof Container nested) {
-                JTable found = findTable(nested);
+                T found = findComponent(nested, type);
                 if (found != null) return found;
             }
         }

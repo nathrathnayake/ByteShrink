@@ -78,6 +78,8 @@ Unknown options such as `--levle` or `-x` produce an error naming the option and
 
 In the desktop app, add inputs, choose an output path and compression settings, then click **Preview ZIP…**. Scanning runs in the background with **Cancel** support. The resizable, read-only preview lists each planned ZIP entry, its file/folder type, its uncompressed size, and its absolute source path. Click column headings to sort, including sorting sizes numerically. The summary shows file/folder counts, total uncompressed bytes, and the selected level or target-size search mode.
 
+Use **Find entry or source** to search displayed entry names and source paths without scanning again. Matching ignores case and treats punctuation literally; the visible-entry count updates as you type. **Clear** restores all rows and preserves the chosen sort order. Searching changes only the table view: all planned entries remain included in compression, and summary counts and sizes still describe the full plan.
+
 Preview uses the same planning and input-file protection as compression: overlapping selections are deduplicated, duplicate root names receive the same suffixes, empty folders are included, unsupported links and duplicate ZIP entry names are rejected, and the chosen output is omitted when it is inside a selected folder. No ZIPs, temporary archives, or output folders are created, and an existing destination stays untouched. Preview does not ask to replace an existing file. **Create ZIP archive** performs the normal replacement confirmation and compression afterwards.
 
 For scripts and headless systems, add `--dry-run` to the compression command:
@@ -134,7 +136,7 @@ Changed-input checks grow a file during writing, edit a nested file between targ
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.
 Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, and success/error behaviour through the built JAR.
-Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, read-only desktop sorting, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
+Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
 
 ## ZIP level guide
 
