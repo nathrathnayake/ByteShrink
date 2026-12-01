@@ -93,7 +93,8 @@ public final class ArchiveService {
         Set<String> entryNames = new HashSet<>();
         for (Item item : plan.items()) {
             checkCancelled(cancelled);
-            if (!entryNames.add(item.entryName())) {
+            String entryPath = item.directory() ? item.entryName().substring(0, item.entryName().length() - 1) : item.entryName();
+            if (!entryNames.add(entryPath)) {
                 throw new IOException("Archive plan contains duplicate entry: " + item.entryName());
             }
             if (!item.directory() && (item.source().equals(destination)
@@ -189,8 +190,8 @@ public final class ArchiveService {
                     @Override
                     public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs) {
                         checkCancelled(cancelled);
-                        String relative = root.relativize(directory).toString().replace('\\', '/');
-                        String entry = relative.isEmpty() ? uniqueName + "/" : uniqueName + "/" + cleanRelative(relative) + "/";
+                        String relative = cleanRelative(root.relativize(directory));
+                        String entry = relative.isEmpty() ? uniqueName + "/" : uniqueName + "/" + relative + "/";
                         items.add(new Item(directory, entry, true, null));
                         directoryCount[0]++;
                         return FileVisitResult.CONTINUE;
@@ -201,7 +202,7 @@ public final class ArchiveService {
                         if (file.toAbsolutePath().normalize().equals(destination)) return FileVisitResult.CONTINUE;
                         if (attrs.isSymbolicLink()) throw new IOException("Symbolic links are not supported: " + file);
                         if (!attrs.isRegularFile()) throw new IOException("Unsupported input type: " + file);
-                        String relative = cleanRelative(root.relativize(file).toString().replace('\\', '/'));
+                        String relative = cleanRelative(root.relativize(file));
                         items.add(new Item(file, uniqueName + "/" + relative, false, attrs));
                         bytes[0] += attrs.size();
                         fileCount[0]++;
@@ -235,9 +236,10 @@ public final class ArchiveService {
 
     private static String cleanSegment(String name) { return name.replace('/', '_').replace('\\', '_'); }
 
-    private static String cleanRelative(String name) {
+    private static String cleanRelative(Path path) {
         StringBuilder cleaned = new StringBuilder();
-        for (String segment : name.split("/")) {
+        for (Path part : path) {
+            String segment = part.toString();
             if (segment.isEmpty() || segment.equals(".")) continue;
             if (segment.equals("..")) throw new IllegalArgumentException("Input path contains an unsafe parent segment.");
             if (cleaned.length() > 0) cleaned.append('/');

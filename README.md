@@ -19,6 +19,8 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Includes a command-line mode for scripts and headless systems.
 - Inspects existing ZIPs, lists their contents, and verifies every entry's size and CRC without extracting or changing files.
 
+ZIP entry paths follow actual filesystem folders. Literal backslashes in file or folder names are replaced with underscores in the ZIP: for example, `report\2026.txt` becomes `report_2026.txt` in the same folder. Source names and contents stay unchanged. If cleaned nested names collide, preview and compression reject the plan before creating output folders or replacing the destination.
+
 ## Important limit
 
 Lossless compression cannot guarantee that any input will fit an arbitrary target size. ZIP/Deflate only removes patterns it can represent more compactly. Photos, videos, PDFs, and existing archives are often already compressed, so the ZIP can be nearly the same size or slightly larger. When a target cannot be reached, ByteShrink keeps the smallest verified ZIP it found and says so.
@@ -136,7 +138,7 @@ Changed-input checks grow a file during writing, edit a nested file between targ
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.
 Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, and success/error behaviour through the built JAR.
-Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
+Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, literal-backslash names and real folder boundaries, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
 
 ## ZIP level guide
 

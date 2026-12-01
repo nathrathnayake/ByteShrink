@@ -82,6 +82,7 @@ public final class ArchivePreviewSmokeTest {
             checkValidation(root, source, left);
             checkCancellation(root, source);
             checkLinks(root, left);
+            checkBackslashNames(root);
             checkPlanCollisions(root);
 
             ArchiveService.Result result = service.compress(inputs, output, 6, 1_000_000L,
@@ -174,17 +175,70 @@ public final class ArchivePreviewSmokeTest {
         }
     }
 
+    private static void checkBackslashNames(Path root) throws Exception {
+        if (java.io.File.separatorChar != '/') return;
+        Path source = Files.createDirectories(root.resolve("backslash-source"));
+        Map<String, Path> sources = new LinkedHashMap<>(Map.of(
+                "backslash-source/", source,
+                "backslash-source/a/", Files.createDirectories(source.resolve("a")),
+                "backslash-source/docs_old/", Files.createDirectories(source.resolve("docs\\old")),
+                "backslash-source/empty_folder/", Files.createDirectories(source.resolve("empty\\folder"))));
+        Map<String, byte[]> expected = new LinkedHashMap<>();
+        for (String directory : sources.keySet()) expected.put(directory, new byte[0]);
+        for (var name : Map.of("a\\b.txt", "a_b.txt", "a/b.txt", "a/b.txt",
+                "docs\\old/plan\\one.txt", "docs_old/plan_one.txt", "literal\\..\\name.txt", "literal_.._name.txt").entrySet()) {
+            byte[] bytes = ("Original bytes for " + name.getKey() + " — 猫").getBytes(StandardCharsets.UTF_8);
+            String entryName = "backslash-source/" + name.getValue();
+            sources.put(entryName, Files.write(source.resolve(name.getKey()), bytes));
+            expected.put(entryName, bytes);
+        }
+        Path output = root.resolve("backslash-names.zip");
+        Map<Path, FileState> before = snapshot(root);
+        ArchiveService.Preview preview = new ArchiveService().preview(List.of(source), output, 6, null, null);
+        check(before.equals(snapshot(root)), "backslash-name preview changed the input tree");
+        check(preview.fileCount() == 4 && preview.directoryCount() == 4 && preview.entries().size() == expected.size(),
+                "backslash names changed the planned folder boundaries or counts");
+        for (ArchiveService.PlannedEntry entry : preview.entries()) {
+            check(entry.source().equals(sources.get(entry.entryName())), "preview lost a literal-backslash source mapping");
+            check(entry.size() == expected.get(entry.entryName()).length, "backslash-name preview size is wrong");
+        }
+        Map<Path, FileState> originalInputs = snapshot(source);
+        new ArchiveService().compress(List.of(source), output, 6, null,
+                (step, steps, done, total, detail) -> {}, null);
+        try (ZipFile zip = new ZipFile(output.toFile())) {
+            check(zip.size() == expected.size(), "backslash names introduced extra ZIP directories or entries");
+            for (var planned : expected.entrySet()) {
+                var entry = zip.getEntry(planned.getKey());
+                check(entry != null && entry.isDirectory() == planned.getKey().endsWith("/"),
+                        "backslash names did not preserve real folder boundaries: " + planned.getKey());
+                try (var input = zip.getInputStream(entry)) {
+                    check(Arrays.equals(input.readAllBytes(), planned.getValue()), "literal-backslash contents did not round-trip");
+                }
+            }
+        }
+        check(originalInputs.equals(snapshot(source)), "compression changed literal-backslash source files or names");
+    }
+
     private static void checkPlanCollisions(Path root) throws Exception {
         if (java.io.File.separatorChar != '/') return;
-        Path source = Files.createDirectories(root.resolve("collision-source/a"));
-        Files.writeString(source.resolve("b.txt"), "Nested name");
-        Files.writeString(source.getParent().resolve("a\\b.txt"), "Backslash name");
+        Path source = Files.createDirectories(root.resolve("collision-source"));
+        Files.writeString(source.resolve("a_b.txt"), "Underscore name");
+        Path conflicting = Files.writeString(source.resolve("a\\b.txt"), "Backslash name");
         Path output = root.resolve("collision-output/nested/archive.zip");
-        Map<Path, FileState> before = snapshot(root);
-        expectFailure(IOException.class, () -> new ArchiveService().preview(List.of(source.getParent()), output, 6, null, null), "duplicate entry");
-        expectFailure(IOException.class, () -> new ArchiveService().compress(List.of(source.getParent()), output, 6, null,
-                (step, steps, done, total, detail) -> {}, null), "duplicate entry");
-        check(before.equals(snapshot(root)), "an unrepresentable plan created output folders or changed inputs");
+        Path existing = Files.writeString(root.resolve("collision-existing.zip"), "Keep this existing destination.");
+        for (boolean directory : List.of(false, true)) {
+            if (directory) {
+                Files.delete(conflicting);
+                Files.createDirectory(conflicting);
+            }
+            Map<Path, FileState> before = snapshot(root);
+            for (Path destination : List.of(output, existing)) {
+                expectFailure(IOException.class, () -> new ArchiveService().preview(List.of(source), destination, 6, null, null), "duplicate entry");
+                expectFailure(IOException.class, () -> new ArchiveService().compress(List.of(source), destination, 6, null,
+                        (step, steps, done, total, detail) -> {}, null), "duplicate entry");
+                check(before.equals(snapshot(root)), "a name collision changed inputs, an existing destination, or output folders");
+            }
+        }
     }
 
     private static void checkPanel(ArchiveService.Preview preview) throws Exception {
