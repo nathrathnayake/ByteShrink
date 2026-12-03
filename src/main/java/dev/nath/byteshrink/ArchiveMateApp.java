@@ -88,6 +88,14 @@ public final class ArchiveMateApp {
             runCli(args);
             return;
         }
+        if (args.length > 0) {
+            System.err.println("ByteShrink: Unrecognized launch argument '" + ArchiveText.escape(args[0])
+                    + "'. Use --cli, --inspect, or --help.");
+            System.err.println(CLI_USAGE);
+            System.err.println(INSPECT_USAGE);
+            System.exit(2);
+            return;
+        }
         SwingUtilities.invokeLater(() -> {
             setLookAndFeel();
             new ArchiveMateApp().frame.setVisible(true);

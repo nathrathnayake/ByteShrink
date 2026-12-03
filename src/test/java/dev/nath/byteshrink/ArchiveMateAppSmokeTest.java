@@ -42,6 +42,8 @@ public final class ArchiveMateAppSmokeTest {
         System.out.println("PASS: CLI missing option values produce specific errors without creating files");
         checkCliUnknownOptions();
         System.out.println("PASS: CLI rejects unknown options without changing inputs, existing archives, or output folders");
+        checkUnsupportedLaunchArguments();
+        System.out.println("PASS: unsupported launch arguments return usage status without opening the desktop or changing files");
     }
 
     private static void checkRemoval(int[] selection, List<Path> expected) {
@@ -183,6 +185,48 @@ public final class ArchiveMateAppSmokeTest {
                             throw new AssertionError("Unknown CLI option created files or output folders");
                         }
                     }
+                }
+            }
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void checkUnsupportedLaunchArguments() throws Exception {
+        Path directory = Files.createTempDirectory(Path.of("build"), "cli-launch-").toAbsolutePath();
+        String originalInput = "Keep this input intact.";
+        String originalArchive = "Keep this destination intact.";
+        try {
+            Files.writeString(directory.resolve("notes.txt"), originalInput);
+            Files.writeString(directory.resolve("existing.zip"), originalArchive);
+            for (String argument : List.of("--clii", "--dry-run", "--output", "notes.txt", "-x", "")) {
+                String destination = argument.equals("--dry-run") ? "new-output/nested/archive.zip" : "existing.zip";
+                List<String> command = List.of(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-Djava.awt.headless=true", "-jar", Path.of("build/byteshrink.jar").toAbsolutePath().toString(),
+                        argument, "--output", destination, "notes.txt");
+                Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start();
+                if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    throw new AssertionError("Unsupported launch-argument check did not finish");
+                }
+                String output;
+                try (var input = process.getInputStream()) {
+                    output = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                }
+                if (process.exitValue() != 2 || !output.contains("Unrecognized launch argument '" + argument + "'")
+                        || !output.contains("--cli --output") || !output.contains("--inspect <archive.zip>")
+                        || output.contains("HeadlessException")) {
+                    throw new AssertionError("Unsupported launch argument did not produce a safe usage error: " + output);
+                }
+                if (!Files.readString(directory.resolve("notes.txt")).equals(originalInput)
+                        || !Files.readString(directory.resolve("existing.zip")).equals(originalArchive)) {
+                    throw new AssertionError("Unsupported launch argument changed existing files");
+                }
+                try (var files = Files.list(directory)) {
+                    if (files.count() != 2) throw new AssertionError("Unsupported launch argument created files or output folders");
                 }
             }
         } finally {
