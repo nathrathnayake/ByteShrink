@@ -28,8 +28,17 @@ import java.util.zip.ZipOutputStream;
 public final class ArchiveService {
     private static final int BUFFER_SIZE = 64 * 1024;
 
+    /** Size of a candidate that passed full entry, size, and CRC verification. */
+    public record Trial(int level, long archiveBytes) {}
+
     public record Result(Path archive, long inputBytes, long archiveBytes, int fileCount,
-                         int directoryCount, int level, Long targetBytes, boolean targetMet) {
+                         int directoryCount, int level, Long targetBytes, boolean targetMet, List<Trial> trials) {
+        public Result { trials = List.copyOf(trials); }
+        public Result(Path archive, long inputBytes, long archiveBytes, int fileCount,
+                      int directoryCount, int level, Long targetBytes, boolean targetMet) {
+            this(archive, inputBytes, archiveBytes, fileCount, directoryCount, level, targetBytes, targetMet,
+                    List.of(new Trial(level, archiveBytes)));
+        }
         public long bytesSaved() { return inputBytes - archiveBytes; }
         public double percentSaved() { return inputBytes == 0 ? 0 : (inputBytes - archiveBytes) * 100.0 / inputBytes; }
     }
@@ -41,8 +50,15 @@ public final class ArchiveService {
 
     /** A metadata-only preview, never reused as an instruction to write an archive. */
     public record Preview(Path archive, long inputBytes, int fileCount, int directoryCount,
-                          int level, Long targetBytes, List<PlannedEntry> entries) {
-        public Preview { entries = List.copyOf(entries); }
+                          int level, Long targetBytes, List<PlannedEntry> entries, boolean compareLevels) {
+        public Preview {
+            entries = List.copyOf(entries);
+            compareLevels = compareLevels || targetBytes != null;
+        }
+        public Preview(Path archive, long inputBytes, int fileCount, int directoryCount,
+                       int level, Long targetBytes, List<PlannedEntry> entries) {
+            this(archive, inputBytes, fileCount, directoryCount, level, targetBytes, entries, false);
+        }
     }
 
     @FunctionalInterface
@@ -61,6 +77,12 @@ public final class ArchiveService {
      */
     public Preview preview(List<Path> inputs, Path output, int level, Long targetBytes,
                            BooleanSupplier cancelled) throws IOException {
+        return preview(inputs, output, level, targetBytes, false, cancelled);
+    }
+
+    /** Includes the requested all-level comparison mode in the metadata-only preview. */
+    public Preview preview(List<Path> inputs, Path output, int level, Long targetBytes,
+                           boolean compareLevels, BooleanSupplier cancelled) throws IOException {
         PreparedPlan prepared = prepare(inputs, output, level, targetBytes, cancelled);
         Plan plan = prepared.plan();
         List<PlannedEntry> entries = new ArrayList<>();
@@ -71,7 +93,7 @@ public final class ArchiveService {
         }
         checkCancelled(cancelled);
         return new Preview(prepared.destination(), plan.bytes(), plan.files(), plan.directories(),
-                level, targetBytes, entries);
+                level, targetBytes, entries, compareLevels);
     }
 
     private PreparedPlan prepare(List<Path> inputs, Path output, int level, Long targetBytes,
@@ -109,6 +131,12 @@ public final class ArchiveService {
 
     public Result compress(List<Path> inputs, Path output, int level, Long targetBytes,
                            ProgressListener progress, BooleanSupplier cancelled) throws IOException {
+        return compress(inputs, output, level, targetBytes, false, progress, cancelled);
+    }
+
+    /** Compares levels 0–9 when requested or when a target is set; keeps the smallest verified ZIP. */
+    public Result compress(List<Path> inputs, Path output, int level, Long targetBytes,
+                           boolean compareLevels, ProgressListener progress, BooleanSupplier cancelled) throws IOException {
         PreparedPlan prepared = prepare(inputs, output, level, targetBytes, cancelled);
         Path destination = prepared.destination();
         Path parent = destination.getParent();
@@ -118,7 +146,9 @@ public final class ArchiveService {
         List<Path> temporaryFiles = new ArrayList<>();
         try {
             Candidate best = null;
-            int[] levels = targetBytes == null ? new int[] { level } : new int[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+            List<Trial> trials = new ArrayList<>();
+            int[] levels = compareLevels || targetBytes != null
+                    ? new int[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 } : new int[] { level };
             long totalBytes = Math.max(1, plan.bytes());
             for (int attempt = 0; attempt < levels.length; attempt++) {
                 checkCancelled(cancelled);
@@ -130,6 +160,7 @@ public final class ArchiveService {
                         (done, detail) -> progress.onProgress(progressStep, levels.length, done, totalBytes, detail), cancelled);
                 verifyZip(temporary, plan, cancelled);
                 long candidateBytes = Files.size(temporary);
+                trials.add(new Trial(candidateLevel, candidateBytes));
                 if (best == null || candidateBytes < best.bytes()) {
                     if (best != null) {
                         Files.deleteIfExists(best.path());
@@ -157,7 +188,7 @@ public final class ArchiveService {
             }
             temporaryFiles.remove(best.path());
             return new Result(destination, plan.bytes(), Files.size(destination), plan.files(),
-                    plan.directories(), best.level(), targetBytes, targetMet);
+                    plan.directories(), best.level(), targetBytes, targetMet, trials);
         } finally {
             for (Path temporary : temporaryFiles) Files.deleteIfExists(temporary);
         }

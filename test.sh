@@ -13,3 +13,4 @@ java -ea -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveService
 java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveMateAppSmokeTest
 java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveInspectorSmokeTest
 java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchivePreviewSmokeTest
+java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveComparisonSmokeTest

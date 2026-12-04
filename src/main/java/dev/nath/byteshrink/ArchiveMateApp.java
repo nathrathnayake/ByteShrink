@@ -5,6 +5,7 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -44,7 +45,7 @@ import java.util.concurrent.CancellationException;
 
 /** Desktop entry point for ByteShrink. */
 public final class ArchiveMateApp {
-    private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--dry-run] [--] <file-or-folder>...";
+    private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--compare] [--dry-run] [--] <file-or-folder>...";
     private static final String INSPECT_USAGE = "Usage: java -jar byteshrink.jar --inspect <archive.zip>";
 
     private final JFrame frame = new JFrame("ByteShrink — File Compressor");
@@ -52,6 +53,7 @@ public final class ArchiveMateApp {
     private final JList<Path> inputList = new JList<>(inputModel);
     private final JTextField outputField = new JTextField();
     private final JTextField targetField = new JTextField(9);
+    private final JCheckBox compareLevelsBox = new JCheckBox("Compare all levels and keep the smallest ZIP");
     private final JSlider levelSlider = new JSlider(0, 9, 9);
     private final JLabel levelLabel = new JLabel("9 — Maximum compression");
     private final JLabel statusLabel = new JLabel("Add files or folders to get started.");
@@ -68,7 +70,7 @@ public final class ArchiveMateApp {
     private SwingWorker<?, ProgressUpdate> worker;
 
     private record ProgressUpdate(int step, int steps, long done, long total, String detail) {}
-    private record CompressionRequest(List<Path> inputs, Path destination, int level, Long targetBytes) {}
+    private record CompressionRequest(List<Path> inputs, Path destination, int level, Long targetBytes, boolean compareLevels) {}
 
     private ArchiveMateApp() {
         buildWindow();
@@ -117,8 +119,8 @@ public final class ArchiveMateApp {
 
     private void buildWindow() {
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setMinimumSize(new Dimension(700, 610));
-        frame.setSize(780, 690);
+        frame.setMinimumSize(new Dimension(700, 650));
+        frame.setSize(780, 730);
         frame.setLocationRelativeTo(null);
 
         JPanel root = new JPanel(new BorderLayout(0, 16));
@@ -265,7 +267,7 @@ public final class ArchiveMateApp {
         levelSlider.setMajorTickSpacing(3);
         levelSlider.setPaintTicks(true);
         levelSlider.setPaintLabels(true);
-        levelSlider.setToolTipText("0 stores files; 9 applies the strongest ZIP/Deflate setting.");
+        levelSlider.setToolTipText("Used for a single-level run. Comparison and target-size mode test all ten levels.");
         levelSlider.addChangeListener(e -> updateLevelLabel());
         JPanel levelPanel = new JPanel(new BorderLayout(8, 0));
         levelPanel.setOpaque(false);
@@ -283,7 +285,12 @@ public final class ArchiveMateApp {
         card.add(new JLabel("MB (optional)"), c);
 
         c.gridy = 4; c.gridx = 0; c.gridwidth = 3; c.weightx = 1;
-        JLabel hint = new JLabel("ZIP compression is lossless. A target size is best effort; already-compressed files may not shrink.");
+        compareLevelsBox.setOpaque(false);
+        compareLevelsBox.setToolTipText("Write and verify levels 0–9 even without a target size, then save the smallest ZIP.");
+        card.add(compareLevelsBox, c);
+
+        c.gridy = 5;
+        JLabel hint = new JLabel("Comparison and target mode test all ten levels. Lossless targets remain best effort.");
         hint.setForeground(new Color(91, 105, 123));
         hint.setFont(hint.getFont().deriveFont(11f));
         card.add(hint, c);
@@ -435,7 +442,7 @@ public final class ArchiveMateApp {
 
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < inputModel.size(); i++) inputs.add(inputModel.get(i));
-        return new CompressionRequest(List.copyOf(inputs), destination, levelSlider.getValue(), targetBytes);
+        return new CompressionRequest(List.copyOf(inputs), destination, levelSlider.getValue(), targetBytes, compareLevelsBox.isSelected());
     }
 
     private void startPreview() {
@@ -450,7 +457,7 @@ public final class ArchiveMateApp {
             @Override
             protected ArchiveService.Preview doInBackground() throws Exception {
                 return new ArchiveService().preview(request.inputs(), request.destination(), request.level(),
-                        request.targetBytes(), this::isCancelled);
+                        request.targetBytes(), request.compareLevels(), this::isCancelled);
             }
             @Override
             protected void done() {
@@ -489,16 +496,17 @@ public final class ArchiveMateApp {
         List<Path> inputs = request.inputs();
         int level = request.level();
         Long targetBytes = request.targetBytes();
+        boolean compareLevels = request.compareLevels();
         setBusy(true);
-        statusLabel.setText(targetBytes == null ? "Creating and verifying the ZIP archive…"
-                : "Testing ZIP levels 0–9 to find the smallest archive…");
+        statusLabel.setText(compareLevels || targetBytes != null ? "Testing ZIP levels 0–9 to find the smallest archive…"
+                : "Creating and verifying the ZIP archive…");
         progressBar.setValue(0);
         progressBar.setString("Starting");
 
         worker = new SwingWorker<ArchiveService.Result, ProgressUpdate>() {
             @Override
             protected ArchiveService.Result doInBackground() throws Exception {
-                return new ArchiveService().compress(inputs, destination, level, targetBytes,
+                return new ArchiveService().compress(inputs, destination, level, targetBytes, compareLevels,
                         (step, steps, done, total, detail) -> publish(new ProgressUpdate(step, steps, done, total, detail)),
                         this::isCancelled);
             }
@@ -530,18 +538,11 @@ public final class ArchiveMateApp {
     }
 
     private void showResult(ArchiveService.Result result) {
-        DecimalFormat percent = new DecimalFormat("0.0");
-        String sizeLine = "Original: " + humanBytes(result.inputBytes()) + "    Archive: " + humanBytes(result.archiveBytes());
-        String savings = result.bytesSaved() > 0
-                ? "Saved " + humanBytes(result.bytesSaved()) + " (" + percent.format(result.percentSaved()) + "%)."
-                : result.bytesSaved() == 0 ? "The archive is the same size as the selected files."
-                : "ZIP metadata made the archive " + humanBytes(-result.bytesSaved()) + " larger.";
-        String target = result.targetBytes() == null ? "" : result.targetMet()
-                ? "\nTarget met using compression level " + result.level() + "."
-                : "\nThe target could not be reached losslessly. The smallest verified archive was kept.";
-        JOptionPane.showMessageDialog(frame,
-                "Created and verified:\n" + result.archive() + "\n\n" + sizeLine + "\n" + savings + target,
-                "Compression complete", JOptionPane.INFORMATION_MESSAGE);
+        JOptionPane pane = new JOptionPane(new ArchiveResultPanel(result), JOptionPane.PLAIN_MESSAGE);
+        JDialog dialog = pane.createDialog(frame, "Compression complete");
+        dialog.setResizable(true);
+        dialog.setVisible(true);
+        dialog.dispose();
     }
 
     private void updateLevelLabel() {
@@ -563,6 +564,7 @@ public final class ArchiveMateApp {
         cancelButton.setEnabled(busy);
         levelSlider.setEnabled(!busy);
         targetField.setEnabled(!busy);
+        compareLevelsBox.setEnabled(!busy);
     }
 
     private void showError(String message) {
@@ -589,8 +591,9 @@ public final class ArchiveMateApp {
 
                 Options:
                   --output <path>     Destination ZIP archive (required).
-                  --level <0-9>       Compression level; defaults to 9. Level 0 stores files.
+                  --level <0-9>       Single-run level; defaults to 9. Ignored when comparing levels.
                   --target-mb <size>  Try every level and keep the smallest verified ZIP.
+                  --compare          Compare all ten levels without requiring a target size.
                   --dry-run          Preview entries and uncompressed sizes without creating files.
                   --help, -h          Show this help without opening the desktop app.
                   --                  Treat all remaining arguments as input paths.
@@ -649,13 +652,23 @@ public final class ArchiveMateApp {
         System.out.println("Planned ZIP: " + ArchiveText.escape(preview.archive().toString()));
         System.out.println("Files: " + preview.fileCount() + " | Folders: " + preview.directoryCount()
                 + " | Uncompressed bytes: " + preview.inputBytes());
-        System.out.println(preview.targetBytes() == null ? "ZIP level: " + preview.level()
-                : "ZIP levels: 0–9 | Target bytes: " + preview.targetBytes() + " (best effort)");
+        System.out.println(preview.targetBytes() != null
+                ? "ZIP levels: 0–9 | Target bytes: " + preview.targetBytes() + " (best effort)"
+                : preview.compareLevels() ? "ZIP levels: 0–9 | Keep smallest verified ZIP" : "ZIP level: " + preview.level());
         System.out.println("Metadata only: compressed size and content integrity are not checked. Compression scans inputs again.");
         System.out.println("TYPE\tSIZE_BYTES\tENTRY\tSOURCE");
         for (ArchiveService.PlannedEntry entry : preview.entries()) {
             System.out.println((entry.directory() ? "DIR" : "FILE") + "\t" + entry.size() + "\t"
                     + entry.displayName() + "\t" + ArchiveText.escape(entry.source().toString()));
+        }
+    }
+
+    private static void printComparison(ArchiveService.Result result) {
+        System.out.println("LEVEL\tZIP_BYTES\tSAVED_BYTES\tTARGET\tSELECTED");
+        for (ArchiveService.Trial trial : result.trials()) {
+            String target = result.targetBytes() == null ? "n/a" : trial.archiveBytes() <= result.targetBytes() ? "met" : "over";
+            System.out.println(trial.level() + "\t" + trial.archiveBytes() + "\t" + (result.inputBytes() - trial.archiveBytes())
+                    + "\t" + target + "\t" + (trial.level() == result.level() ? "yes" : "no"));
         }
     }
 
@@ -672,6 +685,7 @@ public final class ArchiveMateApp {
         int level = 9;
         Long targetBytes = null;
         boolean dryRun = false;
+        boolean compareLevels = false;
         List<Path> inputs = new ArrayList<>();
         try {
             boolean inputPathsOnly = false;
@@ -687,6 +701,7 @@ public final class ArchiveMateApp {
                             .multiply(BigDecimal.valueOf(1_000_000L)).setScale(0, RoundingMode.DOWN).longValueExact();
                     case "--help", "-h" -> { printCliHelp(); return; }
                     case "--dry-run" -> dryRun = true;
+                    case "--compare" -> compareLevels = true;
                     case "--" -> inputPathsOnly = true;
                     default -> {
                         if (args[i].startsWith("-")) {
@@ -699,10 +714,10 @@ public final class ArchiveMateApp {
             }
             if (output == null) throw new IllegalArgumentException("Specify --output archive.zip.");
             if (dryRun) {
-                printPreview(new ArchiveService().preview(inputs, output, level, targetBytes, () -> false));
+                printPreview(new ArchiveService().preview(inputs, output, level, targetBytes, compareLevels, () -> false));
                 return;
             }
-            ArchiveService.Result result = new ArchiveService().compress(inputs, output, level, targetBytes,
+            ArchiveService.Result result = new ArchiveService().compress(inputs, output, level, targetBytes, compareLevels,
                     (step, steps, done, total, detail) -> {
                         int percent = (int) Math.round(((double) step + (double) done / Math.max(1, total)) * 100 / steps);
                         System.err.print("\r" + Math.min(100, percent) + "%  " + detail + "       ");
@@ -713,6 +728,8 @@ public final class ArchiveMateApp {
             System.out.println(result.bytesSaved() >= 0 ? "Saved " + humanBytes(result.bytesSaved())
                     : "Archive added " + humanBytes(-result.bytesSaved()));
             if (targetBytes != null && !result.targetMet()) System.out.println("Requested maximum was not achievable losslessly.");
+            System.out.println("Compression level: " + result.level());
+            if (result.trials().size() > 1) printComparison(result);
         } catch (Exception ex) {
             System.err.println("ByteShrink: " + ex.getMessage());
             System.exit(1);

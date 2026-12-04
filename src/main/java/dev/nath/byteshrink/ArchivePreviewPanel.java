@@ -35,8 +35,10 @@ final class ArchivePreviewPanel extends JPanel {
         summary.add(new JLabel("Output: " + ArchiveText.escape(preview.archive().toString())));
         summary.add(new JLabel(preview.fileCount() + " files • " + preview.directoryCount() + " folders • "
                 + numbers.format(preview.inputBytes()) + " uncompressed bytes"));
-        summary.add(new JLabel(preview.targetBytes() == null ? "Compression: level " + preview.level()
-                : "Compression: levels 0–9 • target " + numbers.format(preview.targetBytes()) + " bytes (best effort)"));
+        summary.add(new JLabel(preview.targetBytes() != null
+                ? "Compression: levels 0–9 • target " + numbers.format(preview.targetBytes()) + " bytes (best effort)"
+                : preview.compareLevels() ? "Compression: levels 0–9 • keep the smallest verified ZIP"
+                : "Compression: level " + preview.level()));
 
         DefaultTableModel model = new DefaultTableModel(new String[] { "Entry", "Type", "Size (bytes)", "Source" }, 0) {
             @Override public boolean isCellEditable(int row, int column) { return false; }

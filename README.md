@@ -7,7 +7,8 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Adds individual files or whole folders to a ZIP archive.
 - Accepts files and folders by drag and drop into the desktop input list.
 - Offers ZIP/Deflate levels 0–9, from store-only to maximum compression.
-- Can test every level and keep the smallest result when you set a maximum archive size.
+- Can compare every level and keep the smallest verified result, with or without a maximum archive size.
+- Reports the actual size and savings of each verified candidate and identifies the ZIP saved.
 - Verifies that every planned file and folder is present, no unexpected entries exist, and each file's size and CRC match before replacing the destination.
 - Keeps folder structure, supports empty folders, and avoids collisions when selected items have the same name.
 - Leaves the original files untouched. Cancellation is checked during folder scanning, writing, and verification; temporary archives are removed.
@@ -25,7 +26,7 @@ ZIP entry paths follow actual filesystem folders. Literal backslashes in file or
 
 Lossless compression cannot guarantee that any input will fit an arbitrary target size. ZIP/Deflate only removes patterns it can represent more compactly. Photos, videos, PDFs, and existing archives are often already compressed, so the ZIP can be nearly the same size or slightly larger. When a target cannot be reached, ByteShrink keeps the smallest verified ZIP it found and says so.
 
-When a target size is set, ByteShrink writes and verifies candidates at levels 0 through 9. That can take longer and use temporary disk space for the best result found so far plus the candidate being tested. Without a target, it creates one archive at the selected level.
+When a target size is set or **Compare all levels** / `--compare` is enabled, ByteShrink writes and verifies candidates at levels 0 through 9. That can take longer and use temporary disk space for the best result found so far plus the candidate being tested. With neither option, it creates one archive at the selected level. Comparison reads the inputs up to ten times; keep them stable while it runs.
 
 ByteShrink checks each planned regular file's size, modification time, identity, and type before and after reading it, and checks all planned files again before replacing the destination. Detected changes or unavailable inputs cause the run to fail; pause edits to that file and retry. These checks also apply between compression levels in target-size mode. They do not create a filesystem snapshot: changes that preserve all checked metadata, newly added files, or changes after the final check may not be detected. Keep inputs stable while compression runs.
 
@@ -78,9 +79,33 @@ Unknown options such as `--levle` or `-x` produce an error naming the option and
 ./run.sh --cli --output backup.zip -- --level --output
 ```
 
+## Compare levels and review the results
+
+In the desktop app, select **Compare all levels and keep the smallest ZIP** to compare without entering a target size. Click **Create ZIP archive** to write and verify all ten levels. After compression, a resizable, read-only results table shows each tested level, full ZIP size in bytes, bytes saved, target status when applicable, and the **Saved ZIP** marker. Click column headings to sort sizes numerically. The summary identifies the output path and the compression level actually saved. Ordinary single-level runs show one verified candidate.
+
+For the CLI:
+
+```bash
+./run.sh --cli --compare --output smallest.zip ./project-folder
+```
+
+`--compare` takes no value. It always tests levels 0–9, even if `--level` is also supplied. The level value must still be valid; it controls compression only when neither comparison nor a target is requested. A target already implies comparison, so `--target-mb` produces the same per-level report without needing `--compare`. Supplying both options still makes exactly ten attempts.
+
+After the normal success summary, a comparison prints tab-separated columns: `LEVEL`, `ZIP_BYTES`, `SAVED_BYTES`, `TARGET`, and `SELECTED`. `TARGET` is `n/a` without a target, or `met` / `over`; exactly one row is marked `yes` under `SELECTED`. Sizes include ZIP headers and metadata. Negative saved bytes mean the ZIP is larger than the input. Every listed candidate has passed entry, size, and CRC verification.
+
+The smallest verified ZIP is saved; equal sizes keep the first tested level (the lowest level in a full comparison). Other candidate files are deleted, while their sizes remain in the report. To create a different listed level, rerun with `--level n` and omit both `--compare` and `--target-mb`. Cancellation, validation failure, or detected source changes abort the operation and preserve any previous destination; temporary candidates are removed.
+
+Comparison can also be previewed without writing candidates or output folders:
+
+```bash
+./run.sh --cli --compare --dry-run --output smallest.zip ./project-folder
+```
+
+The preview describes the all-level mode and planned entries; actual candidate sizes are available only after compression. Comparison cannot guarantee an arbitrary target size or a reduction for already-compressed input, and no alternate candidate archives are retained.
+
 ## Preview before creating a ZIP
 
-In the desktop app, add inputs, choose an output path and compression settings, then click **Preview ZIP…**. Scanning runs in the background with **Cancel** support. The resizable, read-only preview lists each planned ZIP entry, its file/folder type, its uncompressed size, and its absolute source path. Click column headings to sort, including sorting sizes numerically. The summary shows file/folder counts, total uncompressed bytes, and the selected level or target-size search mode.
+In the desktop app, add inputs, choose an output path and compression settings, then click **Preview ZIP…**. Scanning runs in the background with **Cancel** support. The resizable, read-only preview lists each planned ZIP entry, its file/folder type, its uncompressed size, and its absolute source path. Click column headings to sort, including sorting sizes numerically. The summary shows file/folder counts, total uncompressed bytes, and the selected level or all-level comparison/target mode.
 
 Use **Find entry or source** to search displayed entry names and source paths without scanning again. Matching ignores case and treats punctuation literally; the visible-entry count updates as you type. **Clear** restores all rows and preserves the chosen sort order. Searching changes only the table view: all planned entries remain included in compression, and summary counts and sizes still describe the full plan.
 
@@ -141,6 +166,7 @@ Headless Swing checks also cover removing single, adjacent, separated, and all i
 The built JAR is checked in a headless environment with help flags, unsupported launch arguments, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.
 Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, and success/error behaviour through the built JAR.
 Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, literal-backslash names and real folder boundaries, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
+Comparison checks cross-check all ten reported sizes against independently created single-level ZIPs, verify the selected ZIP byte for byte, exercise equal-size tie selection and target outcomes, and check immutable results, read-only desktop sorting, packaged CLI reports, no-write previews, literal flag filenames, cancellation, changed-source safety, and temporary-file cleanup.
 
 ## ZIP level guide
 
