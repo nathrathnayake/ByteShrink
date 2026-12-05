@@ -134,9 +134,13 @@ public final class ArchiveService {
         return compress(inputs, output, level, targetBytes, false, progress, cancelled);
     }
 
-    /** Compares levels 0–9 when requested or when a target is set; keeps the smallest verified ZIP. */
+    /**
+     * Compares levels 0–9 when requested or when a target is set; keeps the smallest verified ZIP.
+     * A null progress listener disables notifications.
+     */
     public Result compress(List<Path> inputs, Path output, int level, Long targetBytes,
                            boolean compareLevels, ProgressListener progress, BooleanSupplier cancelled) throws IOException {
+        ProgressListener listener = progress == null ? (step, steps, done, total, detail) -> {} : progress;
         PreparedPlan prepared = prepare(inputs, output, level, targetBytes, cancelled);
         Path destination = prepared.destination();
         Path parent = destination.getParent();
@@ -157,7 +161,7 @@ public final class ArchiveService {
                 temporaryFiles.add(temporary);
                 int progressStep = attempt;
                 writeZip(plan, temporary, candidateLevel, totalBytes,
-                        (done, detail) -> progress.onProgress(progressStep, levels.length, done, totalBytes, detail), cancelled);
+                        (done, detail) -> listener.onProgress(progressStep, levels.length, done, totalBytes, detail), cancelled);
                 verifyZip(temporary, plan, cancelled);
                 long candidateBytes = Files.size(temporary);
                 trials.add(new Trial(candidateLevel, candidateBytes));
@@ -171,7 +175,7 @@ public final class ArchiveService {
                     Files.deleteIfExists(temporary);
                     temporaryFiles.remove(temporary);
                 }
-                progress.onProgress(attempt + 1, levels.length, 0, 1,
+                listener.onProgress(attempt + 1, levels.length, 0, 1,
                         "Verified compression level " + candidateLevel);
             }
 

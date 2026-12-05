@@ -153,6 +153,19 @@ Verification reads every uncompressed byte and checks it against the ZIP's decla
 
 Inspection supports ZIP formats readable by Java's standard ZIP library, including stored and Deflate entries. Encrypted ZIPs, split archives, and other unsupported compression methods cannot be verified. Full verification can take time for large archives; it streams contents through a fixed-size buffer. CRC-32 checks detect accidental corruption, not authenticity, and inspection does not repair an archive.
 
+## Use the Java service
+
+`ArchiveService.compress` accepts a `null` progress listener for silent use in single-level, comparison, and target-size modes. The last argument is an optional cancellation supplier; passing `null` still allows cancellation by thread interruption.
+
+```java
+import dev.nath.byteshrink.ArchiveService;
+import java.nio.file.Path;
+import java.util.List;
+
+var result = new ArchiveService().compress(
+        List.of(Path.of("notes.txt")), Path.of("backup.zip"), 9, null, null, null);
+```
+
 ## Build and test
 
 ```bash
@@ -161,6 +174,7 @@ Inspection supports ZIP formats readable by Java's standard ZIP library, includi
 ```
 
 The integration check compresses text and random binary data, checks that the entries round-trip byte for byte, and checks that an impossible target is reported accurately.
+Service checks also cover omitted progress callbacks across compression modes, empty-folder preservation, and cancellation without replacing an existing destination or leaving temporary archives.
 Changed-input checks grow a file during writing, edit a nested file between target-size candidates, and remove a file after ZIP verification; each case checks both new and existing destinations, source safety, and temporary-archive cleanup.
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, unsupported launch arguments, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.

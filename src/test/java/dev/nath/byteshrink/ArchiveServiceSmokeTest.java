@@ -74,6 +74,7 @@ public final class ArchiveServiceSmokeTest {
             checkOutputDirectoryPlanning(root);
             checkPlanningCancellation(root);
             checkChangingInputs(root);
+            checkOptionalProgress(root);
 
             Path protectedArchive = root.resolve("protected.zip");
             byte[] keepExisting = "preserve existing destination".getBytes(StandardCharsets.UTF_8);
@@ -97,6 +98,43 @@ public final class ArchiveServiceSmokeTest {
                 });
             }
         }
+    }
+
+    private static void checkOptionalProgress(Path root) throws Exception {
+        Path source = root.resolve("random.bin");
+        byte[] original = Files.readAllBytes(source);
+        for (int mode = 0; mode < 3; mode++) {
+            Path output = root.resolve("silent-" + mode + ".zip");
+            ArchiveService service = new ArchiveService();
+            ArchiveService.Result result = mode == 1
+                    ? service.compress(List.of(source), output, 6, null, true, null, null)
+                    : service.compress(List.of(source), output, 6, mode == 2 ? 1_000_000L : null, null, null);
+            check(result.trials().size() == (mode == 0 ? 1 : 10), "silent compression changed the number of tested levels");
+            check(result.archiveBytes() == Files.size(output), "silent compression reported the wrong archive size");
+            try (ZipFile zip = new ZipFile(output.toFile()); var input = zip.getInputStream(zip.getEntry("random.bin"))) {
+                check(java.util.Arrays.equals(input.readAllBytes(), original), "silent compression did not round-trip source bytes");
+            }
+        }
+        Path emptyOutput = root.resolve("silent-empty.zip");
+        ArchiveService.Result empty = new ArchiveService().compress(List.of(root.resolve("empty-folder")), emptyOutput, 6, null, null, null);
+        check(empty.fileCount() == 0 && empty.directoryCount() == 1, "silent compression lost an empty folder");
+        try (ZipFile zip = new ZipFile(emptyOutput.toFile())) {
+            check(zip.size() == 1 && zip.getEntry("empty-folder/") != null, "silent compression omitted the empty folder entry");
+        }
+        Path protectedOutput = root.resolve("silent-cancel.zip");
+        Files.writeString(protectedOutput, "Keep the previous destination.");
+        int[] polls = { 0 };
+        boolean cancelled = false;
+        try {
+            new ArchiveService().compress(List.of(source), protectedOutput, 6, null, null, () -> ++polls[0] >= 10);
+        } catch (java.util.concurrent.CancellationException expected) { cancelled = true; }
+        check(cancelled && Files.readString(protectedOutput).equals("Keep the previous destination."),
+                "silent compression ignored cancellation or replaced an existing destination");
+        check(java.util.Arrays.equals(Files.readAllBytes(source), original), "silent compression changed its input");
+        try (var paths = Files.list(root)) {
+            check(paths.noneMatch(path -> path.getFileName().toString().startsWith(".byteshrink-")), "silent cancellation left temporary archives");
+        }
+        System.out.println("PASS: optional progress listener (single level, comparison, target size, empty folders, and cancellation safety)");
     }
 
     private static void checkChangingInputs(Path root) throws Exception {
