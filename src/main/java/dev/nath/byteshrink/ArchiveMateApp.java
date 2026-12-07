@@ -601,6 +601,7 @@ public final class ArchiveMateApp {
                 Inspection mode:
                   --inspect <path>     List and verify an existing ZIP without extracting or changing files.
                                        This is a standalone mode; do not combine it with --cli options.
+                                       Use --inspect -- <path> for literal option-like filenames.
 
                 Target sizes are best effort: lossless compression cannot guarantee a chosen size.
                 Original input files are left untouched.
@@ -613,14 +614,15 @@ public final class ArchiveMateApp {
     }
 
     private static void runInspectCli(String[] args) {
-        if (args.length > 1 && isHelp(args[1])) { printCliHelp(); return; }
-        if (args.length != 2 || args[1].isBlank()) {
+        int pathIndex = args.length > 1 && "--".equals(args[1]) ? 2 : 1;
+        if (pathIndex == 1 && args.length > 1 && isHelp(args[1])) { printCliHelp(); return; }
+        if (args.length != pathIndex + 1 || args[pathIndex].isBlank()) {
             System.err.println(INSPECT_USAGE);
             System.exit(2);
             return;
         }
         try {
-            ArchiveInspector.Result result = new ArchiveInspector().inspect(Path.of(args[1]),
+            ArchiveInspector.Result result = new ArchiveInspector().inspect(Path.of(args[pathIndex]),
                     (done, total, detail) -> {
                         int percent = total == 0 ? 100 : (int) Math.min(100, Math.round(done * 100.0 / total));
                         System.err.print("\r" + percent + "%  " + detail + "       ");

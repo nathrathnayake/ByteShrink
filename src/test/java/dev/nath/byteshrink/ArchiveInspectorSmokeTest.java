@@ -285,6 +285,37 @@ public final class ArchiveInspectorSmokeTest {
         check(runCli(root, "--inspect", root.resolve("missing.zip").toString()).code() == 1, "CLI accepted a missing ZIP");
         CliResult help = runCli(root, "--inspect", "--help");
         check(help.code() == 0 && help.output().contains("--inspect"), "inspection help is missing");
+        checkLiteralInspectionPaths(root, archive, corrupt);
+    }
+
+    private static void checkLiteralInspectionPaths(Path root, Path archive, Path corrupt) throws Exception {
+        Path directory = Files.createDirectories(root.resolve("inspection-flag-paths"));
+        byte[] original = Files.readAllBytes(archive);
+        for (String name : List.of("--help", "-h", "--", "--level", "--compare")) {
+            Path literal = Files.write(directory.resolve(name), original);
+            FileTime modified = Files.getLastModifiedTime(literal);
+            List<Path> before;
+            try (var paths = Files.list(directory)) { before = paths.sorted().toList(); }
+            CliResult result = runCli(directory, "--inspect", "--", name);
+            check(result.code() == 0 && result.output().contains("Verified ZIP: " + literal)
+                    && result.output().contains("Files: 7 | Folders: 2"), "literal inspection path was treated as an option: " + name);
+            check(Arrays.equals(Files.readAllBytes(literal), original) && Files.getLastModifiedTime(literal).equals(modified),
+                    "inspection changed a literal option-like archive");
+            try (var paths = Files.list(directory)) { check(before.equals(paths.sorted().toList()), "literal-path inspection created files"); }
+            check(!Files.exists(root.resolve("outside.txt")), "literal-path inspection extracted a parent-path entry");
+        }
+        check(runCli(directory, "--inspect", "--").code() == 2, "inspection separator accepted a missing path");
+        check(runCli(directory, "--inspect", "--", "").code() == 2, "inspection separator accepted a blank path");
+        check(runCli(directory, "--inspect", "--", "--help", "extra").code() == 2, "inspection separator accepted extra arguments");
+        Path literal = directory.resolve("--help");
+        byte[] corruptBytes = Files.readAllBytes(corrupt);
+        Files.write(literal, corruptBytes);
+        FileTime modified = Files.getLastModifiedTime(literal);
+        CliResult broken = runCli(directory, "--inspect", "--", "--help");
+        check(broken.code() == 1 && broken.output().contains("bad.bin") && !broken.output().contains("Verified ZIP:"),
+                "a corrupt archive named --help bypassed verification");
+        check(Arrays.equals(Files.readAllBytes(literal), corruptBytes) && Files.getLastModifiedTime(literal).equals(modified),
+                "failed literal-path inspection changed the archive");
     }
 
     private record CliResult(int code, String output) {}

@@ -147,6 +147,14 @@ Or inspect a built JAR without rebuilding:
 java -jar build/byteshrink.jar --inspect backup.zip
 ```
 
+Use the optional `--` separator to inspect a ZIP whose filename looks like an option. For example, to verify an archive literally named `--help`:
+
+```bash
+./run.sh --inspect -- --help
+```
+
+Exactly one path must follow the separator, and it is treated literally, including names such as `-h` or `--`. Without the separator, `--inspect --help` still displays help.
+
 `--inspect` is a standalone mode. Compression options such as `--output`, `--level`, and `--target-mb` do not apply to it. Successful inspection exits with status 0 and prints a summary followed by tab-separated columns: `TYPE`, `SIZE_BYTES`, `COMPRESSED_BYTES`, `CRC32`, and `ENTRY`. Errors exit with status 1; missing or extra inspection arguments exit with status 2. `--inspect --help` displays help.
 
 Verification reads every uncompressed byte and checks it against the ZIP's declared size and CRC, including empty entries and folder entries. Duplicate entry names, incomplete metadata, CRC/size mismatches, and archives changed during inspection are rejected. Control characters and backslashes in entry names are escaped for display; they are not renamed in the archive.
@@ -178,7 +186,7 @@ Service checks also cover omitted progress callbacks across compression modes, e
 Changed-input checks grow a file during writing, edit a nested file between target-size candidates, and remove a file after ZIP verification; each case checks both new and existing destinations, source safety, and temporary-archive cleanup.
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, unsupported launch arguments, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.
-Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, and success/error behaviour through the built JAR.
+Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, literal option-like archive filenames, and success/error behaviour through the built JAR.
 Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, literal-backslash names and real folder boundaries, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
 Comparison checks cross-check all ten reported sizes against independently created single-level ZIPs, verify the selected ZIP byte for byte, exercise equal-size tie selection and target outcomes, and check immutable results, read-only desktop sorting, packaged CLI reports, no-write previews, literal flag filenames, cancellation, changed-source safety, and temporary-file cleanup.
 
