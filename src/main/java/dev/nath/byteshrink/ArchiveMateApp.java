@@ -432,13 +432,11 @@ public final class ArchiveMateApp {
         Long targetBytes;
         try {
             String rawTarget = targetField.getText().trim();
-            targetBytes = rawTarget.isEmpty() ? null : new BigDecimal(rawTarget).multiply(BigDecimal.valueOf(1_000_000L))
-                    .setScale(0, RoundingMode.DOWN).longValueExact();
-        } catch (NumberFormatException | ArithmeticException ex) {
-            showError("Enter a valid target size in MB, such as 25 or 0.5.");
+            targetBytes = rawTarget.isEmpty() ? null : parseTargetBytes(rawTarget);
+        } catch (IllegalArgumentException ex) {
+            showError(ex.getMessage());
             return null;
         }
-        if (targetBytes != null && targetBytes < 1) { showError("Enter a target greater than 0 MB."); return null; }
 
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < inputModel.size(); i++) inputs.add(inputModel.get(i));
@@ -584,6 +582,21 @@ public final class ArchiveMateApp {
         return "--help".equals(argument) || "-h".equals(argument);
     }
 
+    /** Parses decimal MB without expanding out-of-range exponents into huge integers. */
+    static long parseTargetBytes(String rawTarget) {
+        try {
+            BigDecimal bytes = new BigDecimal(rawTarget).multiply(BigDecimal.valueOf(1_000_000L));
+            // Check before rounding: setScale(0) can otherwise allocate enormous powers of ten.
+            BigDecimal exclusiveLimit = BigDecimal.valueOf(Long.MAX_VALUE).add(BigDecimal.ONE);
+            if (bytes.compareTo(BigDecimal.ONE) < 0 || bytes.compareTo(exclusiveLimit) >= 0) {
+                throw new IllegalArgumentException("The target size in MB must be at least 0.000001 and less than 9223372036854.775808.");
+            }
+            return bytes.setScale(0, RoundingMode.DOWN).longValueExact();
+        } catch (NumberFormatException | ArithmeticException ex) {
+            throw new IllegalArgumentException("Enter a valid target size in MB, such as 25 or 0.5.", ex);
+        }
+    }
+
     private static void printCliHelp() {
         System.out.println(CLI_USAGE);
         System.out.println(INSPECT_USAGE);
@@ -699,8 +712,7 @@ public final class ArchiveMateApp {
                 switch (args[i]) {
                     case "--output" -> output = Path.of(requireCliValue(args, ++i));
                     case "--level" -> level = Integer.parseInt(requireCliValue(args, ++i));
-                    case "--target-mb" -> targetBytes = new BigDecimal(requireCliValue(args, ++i))
-                            .multiply(BigDecimal.valueOf(1_000_000L)).setScale(0, RoundingMode.DOWN).longValueExact();
+                    case "--target-mb" -> targetBytes = parseTargetBytes(requireCliValue(args, ++i));
                     case "--help", "-h" -> { printCliHelp(); return; }
                     case "--dry-run" -> dryRun = true;
                     case "--compare" -> compareLevels = true;

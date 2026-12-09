@@ -44,6 +44,119 @@ public final class ArchiveMateAppSmokeTest {
         System.out.println("PASS: CLI rejects unknown options without changing inputs, existing archives, or output folders");
         checkUnsupportedLaunchArguments();
         System.out.println("PASS: unsupported launch arguments return usage status without opening the desktop or changing files");
+        checkTargetSizes();
+        System.out.println("PASS: shared target-size parsing preserves byte rounding and rejects invalid ranges and extreme exponents");
+        checkCliTargetSizes();
+        System.out.println("PASS: target-size CLI validation runs with a bounded heap, preserves existing files, and round-trips valid input");
+    }
+
+    private static void checkTargetSizes() {
+        List<String> values = List.of("25", "0.5", "1e3", "1e-6", "0.0000019", "1.23456789",
+                "9223372036854.775807", "9223372036854.7758079", "9.223372036854775807E12");
+        List<Long> expected = List.of(25_000_000L, 500_000L, 1_000_000_000L, 1L, 1L, 1_234_567L,
+                Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE);
+        for (int i = 0; i < values.size(); i++) {
+            if (ArchiveMateApp.parseTargetBytes(values.get(i)) != expected.get(i)) {
+                throw new AssertionError("Incorrect byte target for " + values.get(i));
+            }
+        }
+        for (String value : List.of("", "abc", "NaN", "Infinity", "0", "-1", "0.0000009",
+                "9223372036854.775808", "1e1000000000", "1e-1000000000", "1e2147483647",
+                "1e-2147483647", "1e2147483648")) {
+            try {
+                ArchiveMateApp.parseTargetBytes(value);
+                throw new AssertionError("Invalid target was accepted: " + value);
+            } catch (IllegalArgumentException expectedError) {
+                if (!expectedError.getMessage().contains("target size in MB")) {
+                    throw new AssertionError("Target validation did not explain the error: " + value, expectedError);
+                }
+            }
+        }
+    }
+
+    private static void checkCliTargetSizes() throws Exception {
+        Path directory = Files.createTempDirectory(Path.of("build"), "cli-target-").toAbsolutePath();
+        String originalInput = "Keep this target-size test source intact.";
+        String originalArchive = "Keep the previous destination intact.";
+        try {
+            Path source = Files.writeString(directory.resolve("notes.txt"), originalInput);
+            Path existing = Files.writeString(directory.resolve("existing.zip"), originalArchive);
+            var sourceTime = Files.getLastModifiedTime(source);
+            var archiveTime = Files.getLastModifiedTime(existing);
+            for (String value : List.of("NaN", "0", "-1", "0.0000009", "9223372036854.775808",
+                    "1e1000000000", "1e-1000000000", "1e2147483647", "1e-2147483647")) {
+                for (String destination : List.of("existing.zip", "new-output/nested/archive.zip")) {
+                    for (boolean dryRun : List.of(false, true)) {
+                        String output = runTargetCli(directory, value, destination, dryRun, 1);
+                        if (!output.contains("target size in MB") || output.contains("OutOfMemoryError")) {
+                            throw new AssertionError("Invalid target did not produce a useful error: " + output);
+                        }
+                        if (!Files.readString(source).equals(originalInput) || !Files.getLastModifiedTime(source).equals(sourceTime)
+                                || !Files.readString(existing).equals(originalArchive)
+                                || !Files.getLastModifiedTime(existing).equals(archiveTime)) {
+                            throw new AssertionError("Invalid target modified an input or existing destination");
+                        }
+                        try (var files = Files.list(directory)) {
+                            if (files.count() != 2) throw new AssertionError("Invalid target created output folders or temporary files");
+                        }
+                    }
+                }
+            }
+            for (String value : List.of("1.23456789", "9223372036854.7758079")) {
+                long expected = value.startsWith("1.") ? 1_234_567L : Long.MAX_VALUE;
+                String output = runTargetCli(directory, value, "new-output/nested/archive.zip", true, 0);
+                if (!output.contains("Target bytes: " + expected + " (best effort)")) {
+                    throw new AssertionError("Preview changed target rounding: " + output);
+                }
+            }
+            try (var files = Files.list(directory)) {
+                if (files.count() != 2) throw new AssertionError("Valid target preview created files or folders");
+            }
+            String output = runTargetCli(directory, "0.0000019", "verified.zip", false, 0);
+            if (!output.contains("Created and verified") || !output.contains("Requested maximum was not achievable losslessly.")) {
+                throw new AssertionError("Valid one-byte target did not complete safely: " + output);
+            }
+            try (ZipFile zip = new ZipFile(directory.resolve("verified.zip").toFile())) {
+                var entry = zip.getEntry("notes.txt");
+                if (zip.size() != 1 || entry == null) throw new AssertionError("Target-size ZIP has incorrect entries");
+                try (var input = zip.getInputStream(entry)) {
+                    if (!Arrays.equals(input.readAllBytes(), originalInput.getBytes(StandardCharsets.UTF_8))) {
+                        throw new AssertionError("Target-size ZIP did not round-trip source bytes");
+                    }
+                }
+            }
+            if (!Files.readString(source).equals(originalInput) || !Files.getLastModifiedTime(source).equals(sourceTime)
+                    || !Files.readString(existing).equals(originalArchive)
+                    || !Files.getLastModifiedTime(existing).equals(archiveTime)) {
+                throw new AssertionError("Valid target changed the source or unrelated destination");
+            }
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static String runTargetCli(Path directory, String value, String destination, boolean dryRun, int expectedStatus)
+            throws Exception {
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx32m",
+                "-Djava.awt.headless=true", "-jar", Path.of("build/byteshrink.jar").toAbsolutePath().toString(),
+                "--cli", "--target-mb", value, "--output", destination, "notes.txt"));
+        if (dryRun) command.add("--dry-run");
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start();
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly().waitFor();
+            throw new AssertionError("Target-size validation did not finish for " + value);
+        }
+        String output;
+        try (var input = process.getInputStream()) {
+            output = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        if (process.exitValue() != expectedStatus) {
+            throw new AssertionError("Unexpected target-size exit status for " + value + ": " + output);
+        }
+        return output;
     }
 
     private static void checkRemoval(int[] selection, List<Path> expected) {
