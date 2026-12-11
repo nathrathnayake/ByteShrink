@@ -48,6 +48,79 @@ public final class ArchiveMateAppSmokeTest {
         System.out.println("PASS: shared target-size parsing preserves byte rounding and rejects invalid ranges and extreme exponents");
         checkCliTargetSizes();
         System.out.println("PASS: target-size CLI validation runs with a bounded heap, preserves existing files, and round-trips valid input");
+        checkCliFilenameDisplay();
+    }
+
+    private static void checkCliFilenameDisplay() throws Exception {
+        if (java.io.File.separatorChar == '\\') {
+            System.out.println("SKIP: control-character filename checks require a Unix filesystem");
+            return;
+        }
+        Path directory = Files.createTempDirectory(Path.of("build"), "cli-display-").toAbsolutePath();
+        String inputName = "notes\\draft\tline\nreturn\resc\u001B.txt";
+        String archiveName = "backup\\copy\tline\nreturn\resc\u001B.zip";
+        String displayedInput = "notes\\\\draft\\u0009line\\u000Areturn\\u000Desc\\u001B.txt";
+        String displayedArchive = "backup\\\\copy\\u0009line\\u000Areturn\\u000Desc\\u001B.zip";
+        byte[] original = { 0, 1, 9, 10, 13, 27, 65, (byte) 0xFF };
+        try {
+            Path source = Files.write(directory.resolve(inputName), original);
+            Path archive = directory.resolve(archiveName);
+            var sourceTime = Files.getLastModifiedTime(source);
+            for (boolean inspect : List.of(false, true)) {
+                byte[] archiveBefore = inspect ? Files.readAllBytes(archive) : null;
+                var archiveTime = inspect ? Files.getLastModifiedTime(archive) : null;
+                List<String> command = new ArrayList<>(List.of(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-Djava.awt.headless=true", "-jar", Path.of("build/byteshrink.jar").toAbsolutePath().toString()));
+                command.addAll(inspect ? List.of("--inspect", archiveName)
+                        : List.of("--cli", "--output", archiveName, "--level", "6", inputName));
+                Process process = new ProcessBuilder(command).directory(directory.toFile()).start();
+                if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                    process.destroyForcibly().waitFor();
+                    throw new AssertionError("CLI filename-display check did not finish");
+                }
+                String stdout;
+                String stderr;
+                try (var out = process.getInputStream(); var err = process.getErrorStream()) {
+                    stdout = new String(out.readAllBytes(), StandardCharsets.UTF_8);
+                    stderr = new String(err.readAllBytes(), StandardCharsets.UTF_8);
+                }
+                if (process.exitValue() != 0) throw new AssertionError("CLI rejected a literal filename: " + stdout + stderr);
+                String expectedSummary = (inspect ? "Verified ZIP: " : "Created and verified ")
+                        + directory + java.io.File.separator + displayedArchive;
+                if (!stdout.lines().findFirst().orElse("").equals(expectedSummary) || stdout.lines().count() != 4
+                        || stdout.indexOf('\u001B') >= 0) {
+                    throw new AssertionError("CLI archive summary did not escape its path: " + stdout);
+                }
+                String expectedProgress = inspect ? displayedInput.replace("\\\\", "_") : displayedInput;
+                if (!stderr.contains(expectedProgress) || stderr.replace("\r", "").lines().count() != 1
+                        || stderr.indexOf('\t') >= 0 || stderr.indexOf('\u001B') >= 0) {
+                    throw new AssertionError("CLI progress did not escape its filename: " + stderr);
+                }
+                if (!Arrays.equals(Files.readAllBytes(source), original) || !Files.getLastModifiedTime(source).equals(sourceTime)) {
+                    throw new AssertionError("CLI display formatting changed the source");
+                }
+                if (inspect && (!Arrays.equals(Files.readAllBytes(archive), archiveBefore)
+                        || !Files.getLastModifiedTime(archive).equals(archiveTime))) {
+                    throw new AssertionError("CLI inspection changed the archive");
+                }
+                try (var files = Files.list(directory)) {
+                    if (files.count() != 2) throw new AssertionError("CLI display formatting renamed or extracted files");
+                }
+            }
+            try (ZipFile zip = new ZipFile(directory.resolve(archiveName).toFile())) {
+                var entry = zip.getEntry(inputName.replace('\\', '_'));
+                if (zip.size() != 1 || entry == null) throw new AssertionError("Display escaping changed the stored entry name");
+                try (var input = zip.getInputStream(entry)) {
+                    if (!Arrays.equals(input.readAllBytes(), original)) throw new AssertionError("ZIP contents did not round-trip");
+                }
+            }
+            System.out.println("PASS: CLI progress and archive summaries escape control characters and backslashes without changing files or ZIP contents");
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
     }
 
     private static void checkTargetSizes() {

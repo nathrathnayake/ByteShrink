@@ -641,7 +641,7 @@ public final class ArchiveMateApp {
                         System.err.print("\r" + percent + "%  " + detail + "       ");
                     }, () -> false);
             System.err.println();
-            System.out.println("Verified ZIP: " + result.archive());
+            System.out.println("Verified ZIP: " + ArchiveText.escape(result.archive().toString()));
             System.out.println("Files: " + result.fileCount() + " | Folders: " + result.directoryCount()
                     + " | Contents: " + humanBytes(result.contentBytes()) + " | ZIP: " + humanBytes(result.archiveBytes()));
             System.out.println("TYPE\tSIZE_BYTES\tCOMPRESSED_BYTES\tCRC32\tENTRY");
@@ -734,10 +734,10 @@ public final class ArchiveMateApp {
             ArchiveService.Result result = new ArchiveService().compress(inputs, output, level, targetBytes, compareLevels,
                     (step, steps, done, total, detail) -> {
                         int percent = (int) Math.round(((double) step + (double) done / Math.max(1, total)) * 100 / steps);
-                        System.err.print("\r" + Math.min(100, percent) + "%  " + detail + "       ");
+                        System.err.print("\r" + Math.min(100, percent) + "%  " + ArchiveText.escape(detail) + "       ");
                     }, () -> false);
             System.err.println();
-            System.out.println("Created and verified " + result.archive());
+            System.out.println("Created and verified " + ArchiveText.escape(result.archive().toString()));
             System.out.println("Input: " + humanBytes(result.inputBytes()) + " | ZIP: " + humanBytes(result.archiveBytes()));
             System.out.println(result.bytesSaved() >= 0 ? "Saved " + humanBytes(result.bytesSaved())
                     : "Archive added " + humanBytes(-result.bytesSaved()));
