@@ -47,6 +47,7 @@ import java.util.concurrent.CancellationException;
 public final class ArchiveMateApp {
     private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--compare] [--dry-run] [--] <file-or-folder>...";
     private static final String INSPECT_USAGE = "Usage: java -jar byteshrink.jar --inspect <archive.zip>";
+    private static final String VERIFY_USAGE = "Usage: java -jar byteshrink.jar --verify [--] <archive.zip> <original-file-or-folder>...";
 
     private final JFrame frame = new JFrame("ByteShrink — File Compressor");
     private final DefaultListModel<Path> inputModel = new DefaultListModel<>();
@@ -62,6 +63,7 @@ public final class ArchiveMateApp {
     private final JButton addFolderButton = new JButton("Add folder");
     private final JButton browseOutputButton = new JButton("Browse…");
     private final JButton inspectButton = new JButton("Inspect ZIP…");
+    private final JButton verifyButton = new JButton("Verify with inputs…");
     private final JButton previewButton = new JButton("Preview ZIP…");
     private final JButton removeButton = new JButton("Remove selected");
     private final JButton clearButton = new JButton("Clear");
@@ -86,15 +88,20 @@ public final class ArchiveMateApp {
             runInspectCli(args);
             return;
         }
+        if (args.length > 0 && "--verify".equals(args[0])) {
+            runVerifyCli(args);
+            return;
+        }
         if (args.length > 0 && "--cli".equals(args[0])) {
             runCli(args);
             return;
         }
         if (args.length > 0) {
             System.err.println("ByteShrink: Unrecognized launch argument '" + ArchiveText.escape(args[0])
-                    + "'. Use --cli, --inspect, or --help.");
+                    + "'. Use --cli, --inspect, --verify, or --help.");
             System.err.println(CLI_USAGE);
             System.err.println(INSPECT_USAGE);
+            System.err.println(VERIFY_USAGE);
             System.exit(2);
             return;
         }
@@ -119,8 +126,8 @@ public final class ArchiveMateApp {
 
     private void buildWindow() {
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setMinimumSize(new Dimension(700, 650));
-        frame.setSize(780, 730);
+        frame.setMinimumSize(new Dimension(700, 690));
+        frame.setSize(780, 770);
         frame.setLocationRelativeTo(null);
 
         JPanel root = new JPanel(new BorderLayout(0, 16));
@@ -134,7 +141,7 @@ public final class ArchiveMateApp {
         JLabel title = new JLabel("ByteShrink");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 28f));
         title.setForeground(new Color(25, 43, 67));
-        JLabel subtitle = new JLabel("Create ZIP archives or inspect and verify their contents.");
+        JLabel subtitle = new JLabel("Create ZIP archives, inspect contents, or verify them against originals.");
         subtitle.setForeground(new Color(91, 105, 123));
         subtitle.setBorder(new EmptyBorder(4, 0, 0, 0));
         heading.add(title);
@@ -160,14 +167,22 @@ public final class ArchiveMateApp {
         compressButton.setForeground(Color.WHITE);
         compressButton.setBackground(new Color(31, 94, 176));
         compressButton.setFocusPainted(false);
-        buttons.add(inspectButton);
+        JPanel reviewButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        reviewButtons.setOpaque(false);
+        reviewButtons.add(inspectButton);
+        verifyButton.setToolTipText("Compare a ZIP with the original files and folders in the input list, without changing files.");
+        reviewButtons.add(verifyButton);
         previewButton.setToolTipText("Review planned ZIP entries and sizes without creating or changing files.");
-        buttons.add(previewButton);
+        reviewButtons.add(previewButton);
         buttons.add(cancelButton);
         buttons.add(compressButton);
+        JPanel actions = new JPanel(new java.awt.GridLayout(2, 1, 0, 8));
+        actions.setOpaque(false);
+        actions.add(reviewButtons);
+        actions.add(buttons);
         footer.add(statusLabel, BorderLayout.NORTH);
         footer.add(progressBar, BorderLayout.CENTER);
-        footer.add(buttons, BorderLayout.SOUTH);
+        footer.add(actions, BorderLayout.SOUTH);
         root.add(footer, BorderLayout.SOUTH);
     }
 
@@ -321,6 +336,7 @@ public final class ArchiveMateApp {
         clearButton.addActionListener(e -> inputModel.clear());
         compressButton.addActionListener(e -> startCompression());
         inspectButton.addActionListener(e -> chooseInspection());
+        verifyButton.addActionListener(e -> chooseSourceVerification());
         previewButton.addActionListener(e -> startPreview());
         cancelButton.addActionListener(e -> { if (worker != null) worker.cancel(true); });
     }
@@ -406,6 +422,55 @@ public final class ArchiveMateApp {
                 } catch (Exception error) {
                     progressBar.setString("Error");
                     statusLabel.setText("ZIP inspection failed. The ZIP was not changed.");
+                    Throwable cause = error.getCause() == null ? error : error.getCause();
+                    showError(cause.getMessage() == null ? cause.toString() : cause.getMessage());
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void chooseSourceVerification() {
+        if (inputModel.isEmpty()) { showError("Add the original files or folders to the input list first."); return; }
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Verify a ZIP against the input files and folders");
+        chooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
+        chooser.setFileFilter(new FileNameExtensionFilter("ZIP archive (*.zip)", "zip"));
+        if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return;
+        Path archive = chooser.getSelectedFile().toPath();
+        List<Path> originals = List.copyOf(java.util.Collections.list(inputModel.elements()));
+        setBusy(true);
+        progressBar.setIndeterminate(true);
+        progressBar.setString("Verifying…");
+        statusLabel.setText("Verifying ZIP integrity and comparing original files…");
+        worker = new SwingWorker<ArchiveSourceVerifier.Result, ProgressUpdate>() {
+            @Override protected ArchiveSourceVerifier.Result doInBackground() throws Exception {
+                return new ArchiveSourceVerifier().verify(originals, archive,
+                        detail -> publish(new ProgressUpdate(0, 1, 0, 1, detail)), this::isCancelled);
+            }
+            @Override protected void process(List<ProgressUpdate> updates) {
+                if (!isCancelled()) statusLabel.setText(updates.get(updates.size() - 1).detail());
+            }
+            @Override protected void done() {
+                setBusy(false);
+                progressBar.setIndeterminate(false);
+                try {
+                    ArchiveSourceVerifier.Result result = get();
+                    progressBar.setValue(100);
+                    progressBar.setString(result.matches() ? "Match" : "Differences");
+                    statusLabel.setText(result.matches() ? "ZIP matches the selected originals. No files were changed."
+                            : "Differences found. No files were changed.");
+                    JOptionPane pane = new JOptionPane(new ArchiveVerificationPanel(result), JOptionPane.PLAIN_MESSAGE);
+                    JDialog dialog = pane.createDialog(frame, "ZIP source verification");
+                    dialog.setResizable(true);
+                    dialog.setVisible(true);
+                    dialog.dispose();
+                } catch (CancellationException error) {
+                    progressBar.setString("Cancelled");
+                    statusLabel.setText("Source verification cancelled. No files were changed.");
+                } catch (Exception error) {
+                    progressBar.setString("Error");
+                    statusLabel.setText("Source verification failed. No files were changed.");
                     Throwable cause = error.getCause() == null ? error : error.getCause();
                     showError(cause.getMessage() == null ? cause.toString() : cause.getMessage());
                 }
@@ -551,6 +616,7 @@ public final class ArchiveMateApp {
 
     private void setBusy(boolean busy) {
         inspectButton.setEnabled(!busy);
+        verifyButton.setEnabled(!busy);
         previewButton.setEnabled(!busy);
         browseOutputButton.setEnabled(!busy);
         inputList.setEnabled(!busy);
@@ -600,6 +666,7 @@ public final class ArchiveMateApp {
     private static void printCliHelp() {
         System.out.println(CLI_USAGE);
         System.out.println(INSPECT_USAGE);
+        System.out.println(VERIFY_USAGE);
         System.out.println("""
 
                 Options:
@@ -615,6 +682,13 @@ public final class ArchiveMateApp {
                   --inspect <path>     List and verify an existing ZIP without extracting or changing files.
                                        This is a standalone mode; do not combine it with --cli options.
                                        Use --inspect -- <path> for literal option-like filenames.
+
+                Source verification mode:
+                  --verify <zip> <originals>...
+                                       Verify ZIP integrity and compare with original files/folders.
+                                       Use the same top-level inputs as compression.
+                                       Use -- before literal option-like paths.
+                                       Exit 0 for a match, 1 for differences or verification errors.
 
                 Target sizes are best effort: lossless compression cannot guarantee a chosen size.
                 Original input files are left untouched.
@@ -649,6 +723,49 @@ public final class ArchiveMateApp {
                 System.out.println((entry.directory() ? "DIR" : "FILE") + "\t" + entry.size() + "\t"
                         + entry.compressedSize() + "\t" + String.format("%08X", entry.crc32()) + "\t" + entry.displayName());
             }
+        } catch (Exception error) {
+            System.err.println("\nByteShrink: " + error.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void runVerifyCli(String[] args) {
+        if (args.length > 1 && isHelp(args[1])) { printCliHelp(); return; }
+        List<Path> paths = new ArrayList<>();
+        try {
+            boolean literal = false;
+            for (int index = 1; index < args.length; index++) {
+                String value = args[index];
+                if (!literal && "--".equals(value)) { literal = true; continue; }
+                if (value.isBlank()) throw new IllegalArgumentException("Archive and original paths must not be blank.");
+                if (!literal && value.startsWith("-")) {
+                    throw new IllegalArgumentException("Unknown verification option: " + ArchiveText.escape(value)
+                            + ". Use -- before literal paths.");
+                }
+                paths.add(Path.of(value));
+            }
+            if (paths.size() < 2) throw new IllegalArgumentException("Specify a ZIP archive and at least one original file or folder.");
+        } catch (IllegalArgumentException error) {
+            System.err.println("ByteShrink: " + error.getMessage());
+            System.err.println(VERIFY_USAGE);
+            System.exit(2);
+            return;
+        }
+        try {
+            Path archive = paths.remove(0);
+            ArchiveSourceVerifier.Result result = new ArchiveSourceVerifier().verify(paths, archive,
+                    detail -> System.err.print("\r" + detail + "       "), () -> false);
+            System.err.println();
+            System.out.println("Verified ZIP: " + ArchiveText.escape(result.archive().toString()));
+            System.out.println("Source comparison: " + (result.matches() ? "MATCH" : "DIFFERENT"));
+            System.out.println("Matched entries: " + result.matchedEntries() + " | Differences: " + result.differences());
+            System.out.println("STATUS\tSOURCE_TYPE\tZIP_TYPE\tSOURCE_BYTES\tZIP_BYTES\tENTRY");
+            for (ArchiveSourceVerifier.Entry entry : result.entries()) {
+                System.out.println(entry.status() + "\t" + entry.sourceType() + "\t" + entry.zipType()
+                        + "\t" + (entry.sourceBytes() == null ? "-" : entry.sourceBytes().toString())
+                        + "\t" + (entry.zipBytes() == null ? "-" : entry.zipBytes().toString()) + "\t" + entry.displayName());
+            }
+            if (!result.matches()) System.exit(1);
         } catch (Exception error) {
             System.err.println("\nByteShrink: " + error.getMessage());
             System.exit(1);

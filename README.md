@@ -19,6 +19,7 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Previews the planned ZIP entries, source paths, and uncompressed sizes without creating or replacing files.
 - Includes a command-line mode for scripts and headless systems.
 - Inspects existing ZIPs, lists their contents, and verifies every entry's size and CRC without extracting or changing files.
+- Verifies an existing ZIP against its original files and folders, reporting exact content and entry differences without changing either side.
 
 ZIP entry paths follow actual filesystem folders. Literal backslashes in file or folder names are replaced with underscores in the ZIP: for example, `report\2026.txt` becomes `report_2026.txt` in the same folder. Source names and contents stay unchanged. If cleaned nested names collide, preview and compression reject the plan before creating output folders or replacing the destination.
 
@@ -49,7 +50,7 @@ The desktop input list supports multiple selection. **Remove selected** removes 
 
 ## Command-line use
 
-Running without arguments opens the desktop app. Compression and preview commands start with `--cli`; inspection starts with `--inspect`. An unsupported first argument produces a usage error with exit status 2, without opening the desktop app or creating or replacing files.
+Running without arguments opens the desktop app. Compression and preview commands start with `--cli`; inspection starts with `--inspect`, and verification against original inputs starts with `--verify`. An unsupported first argument produces a usage error with exit status 2, without opening the desktop app or creating or replacing files.
 
 To display the options without opening the desktop app:
 
@@ -81,7 +82,7 @@ Unknown options such as `--levle` or `-x` produce an error naming the option and
 ./run.sh --cli --output backup.zip -- --level --output
 ```
 
-CLI compression progress and successful compression/inspection archive-path summaries escape backslashes as `\\` and control characters as `\uXXXX`. For example, a newline in a filename displays as `\u000A`, keeping filenames from inserting extra status lines or terminal control sequences. This formatting affects console text only; source/output paths and stored ZIP names and bytes retain their existing behavior.
+CLI compression progress and successful archive-path summaries escape backslashes as `\\` and control characters as `\uXXXX`. For example, a newline in a filename displays as `\u000A`, keeping filenames from inserting extra status lines or terminal control sequences. This formatting affects console text only; source/output paths and stored ZIP names and bytes retain their existing behavior.
 
 ## Compare levels and review the results
 
@@ -165,18 +166,66 @@ Verification reads every uncompressed byte and checks it against the ZIP's decla
 
 Inspection supports ZIP formats readable by Java's standard ZIP library, including stored and Deflate entries. Encrypted ZIPs, split archives, and other unsupported compression methods cannot be verified. Full verification can take time for large archives; it streams contents through a fixed-size buffer. CRC-32 checks detect accidental corruption, not authenticity, and inspection does not repair an archive.
 
+## Verify a ZIP against original files
+
+ZIP inspection checks the archive's own size and CRC metadata. **Verify with inputs…** also checks that its entries match the original files and folders you select. It first verifies every ZIP entry, then compares corresponding file contents byte for byte, including empty files. It reports missing entries, extra entries, file/folder type differences, and changed contents. Neither side is extracted, rewritten, renamed, or repaired.
+
+In the desktop app, add the originals to the input list, click **Verify with inputs…**, and choose the existing ZIP. Compression level, target, and output fields are not used. Verification runs in the background with **Cancel** support. The resizable, read-only report lists each entry's status, source/ZIP types, and uncompressed byte counts. Sort byte columns numerically or select **Show differences only**; filtering keeps the full comparison and summary intact.
+
+For scripts and headless systems:
+
+```bash
+./run.sh --verify backup.zip ./Documents ./notes.txt
+
+# Or use the existing build without rebuilding:
+java -jar build/byteshrink.jar --verify backup.zip ./Documents ./notes.txt
+```
+
+Use the same top-level selections used to create the archive. Folder roots are included in entry names, overlapping selections are deduplicated, and duplicate root names use the usual suffixes; keep the selection order when duplicate names are involved. A ZIP inside a selected folder is omitted from the source plan. Empty folders and explicit directory entries are compared too: a ZIP that omits directory entries can report missing folders even when its file bytes match. Compression level, timestamps stored in the ZIP, and permissions are not compared.
+
+Verification is a standalone mode. Use `--verify --help` or `--verify -h` for help. Compression options are not accepted. Use `--` before literal paths that look like options, either before the archive or before the input paths:
+
+```bash
+# A ZIP named --help containing an original file named --compare:
+./run.sh --verify -- --help --compare
+
+# An ordinary archive with an original file named --help:
+./run.sh --verify backup.zip -- --help
+```
+
+Completed comparisons print a summary and tab-separated columns: `STATUS`, `SOURCE_TYPE`, `ZIP_TYPE`, `SOURCE_BYTES`, `ZIP_BYTES`, and `ENTRY`. Sizes are uncompressed content bytes; source folders have zero bytes, while ZIP folders show any stored payload size. A missing side is displayed as `-`. Names and progress messages escape control characters and backslashes for literal display.
+
+| Status | Meaning |
+|---|---|
+| `MATCH` | Both sides have the same entry type and, for files, identical bytes. |
+| `MISSING_FROM_ZIP` | A planned source entry is absent from the ZIP. |
+| `EXTRA_IN_ZIP` | A ZIP entry is absent from the source plan. |
+| `TYPE_MISMATCH` | One side is a file and the other is a folder. |
+| `CONTENT_MISMATCH` | Content lengths or file bytes differ; source folders have zero content bytes. |
+
+Exit status is **0** when all entries match, **1** for a completed comparison with differences or a verification/I/O error, and **2** for invalid command syntax. A completed mismatch includes the report; corruption, unavailable inputs, or detected changes abort without printing a completed comparison. Ambiguous ZIPs containing both a file and folder at the same entry path are rejected. Symbolic-link inputs and unsupported ZIP formats follow the existing compression and inspection restrictions.
+
+Verification streams through fixed-size buffers. Matching files require reading the ZIP once for integrity and again for comparison, plus reading the originals; large archives can take time. Source and ZIP type, identity, size, and modification-time checks detect changes during the run, including checks before returning the result. Keep both sides stable. This is not a filesystem snapshot: metadata-preserving changes during reads, additions between planning and metadata capture, and changes after the final check may not be detected. A match confirms the selected entry names, types, and bytes observed during this run; it does not establish authenticity or restore metadata.
+
 ## Use the Java service
 
 `ArchiveService.compress` accepts a `null` progress listener for silent use in single-level, comparison, and target-size modes. The last argument is an optional cancellation supplier; passing `null` still allows cancellation by thread interruption.
 
 ```java
 import dev.nath.byteshrink.ArchiveService;
+import dev.nath.byteshrink.ArchiveSourceVerifier;
 import java.nio.file.Path;
 import java.util.List;
 
 var result = new ArchiveService().compress(
         List.of(Path.of("notes.txt")), Path.of("backup.zip"), 9, null, null, null);
+
+var verification = new ArchiveSourceVerifier().verify(
+        List.of(Path.of("notes.txt")), Path.of("backup.zip"), null, null);
+System.out.println(verification.matches());
 ```
+
+`ArchiveSourceVerifier.verify` accepts an optional status-message listener and cancellation supplier. Thread interruption always cancels. Its immutable result contains every matched or different entry, with `matchedEntries()` and `differences()` counts; errors and cancellation return no completed result.
 
 ## Build and test
 
@@ -195,6 +244,7 @@ Target-size checks cover decimal/scientific notation, fractional-byte rounding, 
 Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, literal option-like archive filenames, and success/error behaviour through the built JAR.
 Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, literal-backslash names and real folder boundaries, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
 Comparison checks cross-check all ten reported sizes against independently created single-level ZIPs, verify the selected ZIP byte for byte, exercise equal-size tie selection and target outcomes, and check immutable results, read-only desktop sorting, packaged CLI reports, no-write previews, literal flag filenames, cancellation, changed-source safety, and temporary-file cleanup.
+Source-verification checks cover all-level ByteShrink ZIPs and independently written ZIPs, Unicode and empty entries, overlapping/duplicate inputs, archive exclusion, all five status codes, same-size/same-mtime edits beyond two buffers, corrupt extra entries, conflicting paths, unsupported links, initial/streaming cancellation and interruption, changing originals and archives, immutable results, headless table filtering/sorting, and packaged CLI exit codes and literal filenames. File hashes, modification times, and folder trees check that successful, mismatched, cancelled, and failed reads preserve data and do not extract or create files.
 
 ## ZIP level guide
 
