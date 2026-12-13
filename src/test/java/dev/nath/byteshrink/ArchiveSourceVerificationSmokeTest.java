@@ -1,9 +1,11 @@
 package dev.nath.byteshrink;
 
+import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.awt.Container;
@@ -44,11 +46,13 @@ public final class ArchiveSourceVerificationSmokeTest {
             checkInvalidArchives(root);
             checkCancellationAndChanges(root);
             checkCli(root);
+            Map<String, State> beforeUi = snapshot(root);
             SwingUtilities.invokeAndWait(() -> {
                 checkPanel(different);
                 checkPanel(matching);
             });
-            System.out.println("PASS: source verification (exact bytes, full entry coverage, independent ZIPs, all difference types, CRC failure, cancellation, changed files, read-only UI, packaged CLI, and no file changes)");
+            check(snapshot(root).equals(beforeUi), "Report searching or filtering changed files or metadata");
+            System.out.println("PASS: source verification (exact bytes, full entry coverage, independent ZIPs, all difference types, CRC failure, cancellation, changed files, read-only UI with entry search and difference filtering, packaged CLI, and no file changes)");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
@@ -291,6 +295,9 @@ public final class ArchiveSourceVerificationSmokeTest {
         ArchiveVerificationPanel panel = new ArchiveVerificationPanel(result);
         JTable table = component(panel, JTable.class);
         JCheckBox filter = component(panel, JCheckBox.class);
+        JTextField search = component(panel, JTextField.class);
+        JButton clear = component(panel, JButton.class);
+        check(!clear.isEnabled(), "Clear should start disabled");
         check(table.getRowCount() == result.entries().size(), "Panel omitted comparison rows");
         for (int row = 0; row < table.getRowCount(); row++) {
             for (int column = 0; column < table.getColumnCount(); column++) check(!table.isCellEditable(row, column), "Report is editable");
@@ -312,6 +319,40 @@ public final class ArchiveSourceVerificationSmokeTest {
         filter.doClick();
         check(table.getRowCount() == result.entries().size() && table.getRowSorter().getSortKeys().equals(sortKeys),
                 "Clearing the differences filter lost rows or sorting");
+        search.setText("DoCs/");
+        check(table.getRowCount() == (result.matches() ? 0 : 9), "Entry-name search did not ignore case");
+        filter.doClick();
+        check(table.getRowCount() == (result.matches() ? 0 : 6), "Name and differences filters were not combined");
+        check(hasLabel(panel, (result.matches() ? 0 : 6) + " of " + result.entries().size() + " entries"), "Combined-filter count is wrong");
+        search.setText("mIsSiNg.TxT");
+        check(table.getRowCount() == (result.matches() ? 0 : 1), "Search did not retain a missing entry");
+        search.setText("../");
+        check(table.getRowCount() == (result.matches() ? 0 : 1), "Search treated punctuation as a pattern");
+        search.setText("<HTML>UNSAFE\\u000A");
+        check(table.getRowCount() == (result.matches() ? 0 : 1), "Search did not match escaped display names");
+        search.setText("[not-a-regex");
+        check(table.getRowCount() == 0 && hasLabel(panel, "0 of " + result.entries().size() + " entries"),
+                "Literal search did not handle unmatched brackets or empty results");
+        check(clear.isEnabled(), "Clear should stay available when no entries match");
+        search.setText("");
+        check(filter.isSelected() && table.getRowCount() == result.differences(), "Clearing text reset the differences filter");
+        search.setText("no matching entry");
+        clear.doClick();
+        check(search.getText().isEmpty() && !filter.isSelected() && !clear.isEnabled()
+                        && table.getRowCount() == result.entries().size()
+                        && table.getRowSorter().getSortKeys().equals(sortKeys),
+                "Clear did not reset both filters while preserving the result and numeric sort");
+        search.setText("RÉSUMÉ-雪");
+        check(table.getRowCount() == (result.matches() ? 1 : 0), "Search did not handle Unicode names");
+        filter.doClick();
+        check(table.getRowCount() == 0, "Differences filter included a matching search result");
+        clear.doClick();
+        search.setText("(2)");
+        check(table.getRowCount() == (result.matches() ? 1 : 0), "Search did not find the duplicate-root suffix");
+        clear.doClick();
+        check(table.getRowCount() == result.entries().size() && table.getRowSorter().getSortKeys().equals(sortKeys)
+                && hasLabel(panel, result.entries().size() + " of " + result.entries().size() + " entries"),
+                "Search reset changed the full report or sorting");
     }
 
     private static CliResult runCli(Path directory, int status, String... args) throws Exception {
