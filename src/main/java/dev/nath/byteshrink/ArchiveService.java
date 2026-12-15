@@ -179,6 +179,13 @@ public final class ArchiveService {
                         "Verified compression level " + candidateLevel);
             }
 
+            checkCancelled(cancelled);
+            listener.onProgress(levels.length, levels.length, 0, 1, "Rechecking selected ZIP before saving…");
+            checkCancelled(cancelled);
+            verifyZip(best.path(), plan, cancelled);
+            if (Files.size(best.path()) != best.bytes()) {
+                throw new IOException("Selected ZIP size changed after verification. Please retry.");
+            }
             for (Item item : plan.items()) {
                 checkCancelled(cancelled);
                 if (!item.directory()) checkSourceUnchanged(item);

@@ -1,9 +1,12 @@
 package dev.nath.byteshrink;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Random;
 import java.util.zip.ZipFile;
@@ -75,6 +78,7 @@ public final class ArchiveServiceSmokeTest {
             checkPlanningCancellation(root);
             checkChangingInputs(root);
             checkOptionalProgress(root);
+            checkSelectedZipSafety();
 
             Path protectedArchive = root.resolve("protected.zip");
             byte[] keepExisting = "preserve existing destination".getBytes(StandardCharsets.UTF_8);
@@ -97,6 +101,116 @@ public final class ArchiveServiceSmokeTest {
                     try { Files.deleteIfExists(path); } catch (Exception ignored) {}
                 });
             }
+        }
+    }
+
+    private static void checkSelectedZipSafety() throws Exception {
+        Path root = Files.createTempDirectory(Path.of("build"), "selected-zip-safety-").toAbsolutePath();
+        byte[] original = "Selected ZIP data must remain intact.\n".repeat(3_000).getBytes(StandardCharsets.UTF_8);
+        byte[] previous = "Keep the previous destination intact.".getBytes(StandardCharsets.UTF_8);
+        try {
+            for (String mode : List.of("single", "compare", "target")) {
+                for (String damage : List.of("crc", "size")) {
+                    for (boolean existingDestination : List.of(false, true)) {
+                        Path directory = Files.createDirectory(root.resolve(mode + "-" + damage + "-" + existingDestination));
+                        Path source = Files.write(directory.resolve("notes.bin"), original);
+                        Path destination = directory.resolve("archive.zip");
+                        if (existingDestination) Files.write(destination, previous);
+                        FileTime sourceTime = Files.getLastModifiedTime(source);
+                        FileTime destinationTime = existingDestination ? Files.getLastModifiedTime(destination) : null;
+                        boolean[] changed = { false };
+                        boolean rejected = false;
+                        try {
+                            new ArchiveService().compress(List.of(source), destination, 6,
+                                    mode.equals("target") ? 1_000_000L : null, mode.equals("compare"),
+                                    (step, steps, done, total, detail) -> {
+                                        if (step != steps || !detail.startsWith("Verified compression level ") || changed[0]) return;
+                                        changed[0] = true;
+                                        try { damageSelectedZip(directory, damage, original); }
+                                        catch (IOException error) { throw new java.io.UncheckedIOException(error); }
+                                    }, null);
+                        } catch (IOException expected) {
+                            rejected = true;
+                            if (damage.equals("size")) {
+                                check(expected.getMessage().contains("Selected ZIP size changed"),
+                                        "selected-ZIP failure did not identify the changed archive size: " + expected);
+                            }
+                        }
+                        check(changed[0] && rejected, "compression published a selected ZIP changed after candidate verification");
+                        checkSelectedFailureSafety(directory, source, original, sourceTime, destination, previous, destinationTime);
+                    }
+                }
+            }
+            byte[] random = new byte[3 * 64 * 1024];
+            new Random(123).nextBytes(random);
+            for (boolean existingDestination : List.of(false, true)) {
+                Path directory = Files.createDirectory(root.resolve("cancel-" + existingDestination));
+                Path source = Files.write(directory.resolve("notes.bin"), random);
+                Path destination = directory.resolve("archive.zip");
+                if (existingDestination) Files.write(destination, previous);
+                FileTime sourceTime = Files.getLastModifiedTime(source);
+                FileTime destinationTime = existingDestination ? Files.getLastModifiedTime(destination) : null;
+                boolean[] rechecking = { false };
+                int[] polls = { 0 };
+                boolean cancelled = false;
+                try {
+                    new ArchiveService().compress(List.of(source), destination, 6, null,
+                            (step, steps, done, total, detail) -> {
+                                if (detail.startsWith("Rechecking selected ZIP")) rechecking[0] = true;
+                            }, () -> rechecking[0] && ++polls[0] >= 4);
+                } catch (java.util.concurrent.CancellationException expected) { cancelled = true; }
+                check(rechecking[0] && polls[0] >= 4 && cancelled, "selected-ZIP streaming recheck ignored cancellation");
+                checkSelectedFailureSafety(directory, source, random, sourceTime, destination, previous, destinationTime);
+            }
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+        System.out.println("PASS: selected ZIP is rechecked before saving (CRC, size changes, all compression modes, cancellation, destination safety, and cleanup)");
+    }
+
+    private static void damageSelectedZip(Path directory, String damage, byte[] original) throws IOException {
+        List<Path> candidates;
+        try (var files = Files.list(directory)) {
+            candidates = files.filter(path -> path.getFileName().toString().startsWith(".byteshrink-")).toList();
+        }
+        check(candidates.size() == 1, "test expected only the retained best candidate");
+        Path selected = candidates.get(0);
+        byte[] zipBytes = Files.readAllBytes(selected);
+        ByteBuffer header = ByteBuffer.wrap(zipBytes).order(ByteOrder.LITTLE_ENDIAN);
+        int end = zipBytes.length - 22;
+        check(header.getInt(end) == 0x06054b50 && header.getShort(end + 20) == 0, "test ZIP has unexpected end metadata");
+        if (damage.equals("crc")) {
+            // Alter only the central-directory CRC, leaving the payload and archive length intact.
+            int central = header.getInt(end + 16);
+            check(header.getInt(central) == 0x02014b50, "test ZIP has no central directory");
+            zipBytes[central + 16] ^= 1;
+        } else {
+            byte[] comment = "changed after candidate verification".getBytes(StandardCharsets.UTF_8);
+            zipBytes = java.util.Arrays.copyOf(zipBytes, zipBytes.length + comment.length);
+            System.arraycopy(comment, 0, zipBytes, end + 22, comment.length);
+            ByteBuffer.wrap(zipBytes).order(ByteOrder.LITTLE_ENDIAN).putShort(end + 20, (short) comment.length);
+        }
+        Files.write(selected, zipBytes);
+        if (damage.equals("size")) {
+            ArchiveInspector.Result intact = new ArchiveInspector().inspect(selected, null, null);
+            check(intact.fileCount() == 1 && intact.contentBytes() == original.length, "size-change fixture damaged ZIP integrity");
+            try (ZipFile zip = new ZipFile(selected.toFile()); var input = zip.getInputStream(zip.getEntry("notes.bin"))) {
+                check(java.util.Arrays.equals(input.readAllBytes(), original), "size-change fixture altered file bytes");
+            }
+        }
+    }
+
+    private static void checkSelectedFailureSafety(Path directory, Path source, byte[] original, FileTime sourceTime,
+                                                    Path destination, byte[] previous, FileTime destinationTime) throws IOException {
+        check(java.util.Arrays.equals(Files.readAllBytes(source), original) && Files.getLastModifiedTime(source).equals(sourceTime),
+                "selected-ZIP failure changed an original file or its modification time");
+        if (destinationTime == null) check(!Files.exists(destination), "selected-ZIP failure published a new destination");
+        else check(java.util.Arrays.equals(Files.readAllBytes(destination), previous)
+                && Files.getLastModifiedTime(destination).equals(destinationTime), "selected-ZIP failure replaced or touched an existing destination");
+        try (var files = Files.list(directory)) {
+            check(files.count() == (destinationTime == null ? 1 : 2), "selected-ZIP failure left temporary files or unexpected output");
         }
     }
 
