@@ -375,7 +375,7 @@ public final class ArchiveService {
                         size += read;
                     }
                 }
-                if (size != entry.getSize() || crc.getValue() != entry.getCrc()) {
+                if (size != expected.attributes().size() || size != entry.getSize() || crc.getValue() != entry.getCrc()) {
                     throw new IOException("Archive verification failed for " + entry.getName());
                 }
             }

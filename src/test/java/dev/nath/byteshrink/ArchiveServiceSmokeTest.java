@@ -1,5 +1,6 @@
 package dev.nath.byteshrink;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -9,7 +10,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Random;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /** Dependency-free integration checks for archive creation, verification, and size targets. */
 public final class ArchiveServiceSmokeTest {
@@ -110,7 +113,7 @@ public final class ArchiveServiceSmokeTest {
         byte[] previous = "Keep the previous destination intact.".getBytes(StandardCharsets.UTF_8);
         try {
             for (String mode : List.of("single", "compare", "target")) {
-                for (String damage : List.of("crc", "size")) {
+                for (String damage : List.of("crc", "size", "file-short", "file-long")) {
                     for (boolean existingDestination : List.of(false, true)) {
                         Path directory = Files.createDirectory(root.resolve(mode + "-" + damage + "-" + existingDestination));
                         Path source = Files.write(directory.resolve("notes.bin"), original);
@@ -167,7 +170,7 @@ public final class ArchiveServiceSmokeTest {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
-        System.out.println("PASS: selected ZIP is rechecked before saving (CRC, size changes, all compression modes, cancellation, destination safety, and cleanup)");
+        System.out.println("PASS: selected ZIP is rechecked before saving (CRC, archive and planned file sizes, all compression modes, cancellation, destination safety, and cleanup)");
     }
 
     private static void damageSelectedZip(Path directory, String damage, byte[] original) throws IOException {
@@ -178,6 +181,7 @@ public final class ArchiveServiceSmokeTest {
         check(candidates.size() == 1, "test expected only the retained best candidate");
         Path selected = candidates.get(0);
         byte[] zipBytes = Files.readAllBytes(selected);
+        int originalArchiveBytes = zipBytes.length;
         ByteBuffer header = ByteBuffer.wrap(zipBytes).order(ByteOrder.LITTLE_ENDIAN);
         int end = zipBytes.length - 22;
         check(header.getInt(end) == 0x06054b50 && header.getShort(end + 20) == 0, "test ZIP has unexpected end metadata");
@@ -186,6 +190,9 @@ public final class ArchiveServiceSmokeTest {
             int central = header.getInt(end + 16);
             check(header.getInt(central) == 0x02014b50, "test ZIP has no central directory");
             zipBytes[central + 16] ^= 1;
+        } else if (damage.startsWith("file-")) {
+            byte[] replacement = new byte[damage.equals("file-short") ? 0 : original.length + 1];
+            zipBytes = zipWithReplacement(originalArchiveBytes, replacement);
         } else {
             byte[] comment = "changed after candidate verification".getBytes(StandardCharsets.UTF_8);
             zipBytes = java.util.Arrays.copyOf(zipBytes, zipBytes.length + comment.length);
@@ -193,6 +200,12 @@ public final class ArchiveServiceSmokeTest {
             ByteBuffer.wrap(zipBytes).order(ByteOrder.LITTLE_ENDIAN).putShort(end + 20, (short) comment.length);
         }
         Files.write(selected, zipBytes);
+        if (damage.startsWith("file-")) {
+            ArchiveInspector.Result intact = new ArchiveInspector().inspect(selected, null, null);
+            long replacementBytes = damage.equals("file-short") ? 0 : original.length + 1L;
+            check(intact.fileCount() == 1 && intact.contentBytes() == replacementBytes
+                    && intact.archiveBytes() == originalArchiveBytes, "replacement fixture is invalid or changed the total ZIP size");
+        }
         if (damage.equals("size")) {
             ArchiveInspector.Result intact = new ArchiveInspector().inspect(selected, null, null);
             check(intact.fileCount() == 1 && intact.contentBytes() == original.length, "size-change fixture damaged ZIP integrity");
@@ -200,6 +213,25 @@ public final class ArchiveServiceSmokeTest {
                 check(java.util.Arrays.equals(input.readAllBytes(), original), "size-change fixture altered file bytes");
             }
         }
+    }
+
+    private static byte[] zipWithReplacement(int archiveBytes, byte[] replacement) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(buffer)) {
+            zip.setLevel(9);
+            zip.putNextEntry(new ZipEntry("notes.bin"));
+            zip.write(replacement);
+            zip.closeEntry();
+        }
+        byte[] rebuilt = buffer.toByteArray();
+        int padding = archiveBytes - rebuilt.length;
+        check(padding >= 0 && padding <= 0xFFFF, "replacement fixture cannot retain the original archive length");
+        check(ByteBuffer.wrap(rebuilt).order(ByteOrder.LITTLE_ENDIAN).getInt(rebuilt.length - 22) == 0x06054b50,
+                "replacement fixture has unexpected end metadata");
+        byte[] padded = java.util.Arrays.copyOf(rebuilt, archiveBytes);
+        java.util.Arrays.fill(padded, rebuilt.length, padded.length, (byte) 'x');
+        ByteBuffer.wrap(padded).order(ByteOrder.LITTLE_ENDIAN).putShort(rebuilt.length - 2, (short) padding);
+        return padded;
     }
 
     private static void checkSelectedFailureSafety(Path directory, Path source, byte[] original, FileTime sourceTime,

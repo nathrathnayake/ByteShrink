@@ -9,7 +9,7 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Offers ZIP/Deflate levels 0–9, from store-only to maximum compression.
 - Can compare every level and keep the smallest verified result, with or without a maximum archive size.
 - Reports the actual size and savings of each verified candidate and identifies the ZIP saved.
-- Verifies that every planned file and folder is present, no unexpected entries exist, and each file's size and CRC match before replacing the destination.
+- Verifies that every planned file and folder is present, no unexpected entries exist, each decoded file's size matches its planned source size, and its size and CRC match the ZIP metadata before replacing the destination.
 - Keeps folder structure, supports empty folders, and avoids collisions when selected items have the same name.
 - Leaves the original files untouched. Cancellation is checked during folder scanning, writing, and verification; temporary archives are removed.
 - Checks for input-file changes during compression; detected changes preserve any previous destination and remove temporary archives.
@@ -240,7 +240,7 @@ System.out.println(verification.matches());
 
 The integration check compresses text and random binary data, checks that the entries round-trip byte for byte, and checks that an impossible target is reported accurately.
 Service checks also cover omitted progress callbacks across compression modes, empty-folder preservation, and cancellation without replacing an existing destination or leaving temporary archives.
-Selected-ZIP safety checks inject a CRC mismatch or a valid ZIP comment that changes the recorded archive size after candidate verification. They cover single-level, comparison, and target-size runs with new/existing destinations, cancellation during the final streaming recheck, unchanged original/destination bytes and modification times, and temporary-file cleanup.
+Selected-ZIP safety checks inject a CRC mismatch, a valid ZIP comment that changes the recorded archive size, or shortened/enlarged file contents with valid ZIP metadata and padding that preserves the total archive size. They cover single-level, comparison, and target-size runs with new/existing destinations, cancellation during the final streaming recheck, unchanged original/destination bytes and modification times, and temporary-file cleanup.
 Changed-input checks grow a file during writing, edit a nested file between target-size candidates, and remove a file after ZIP verification; each case checks both new and existing destinations, source safety, and temporary-archive cleanup.
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, unsupported launch arguments, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.
