@@ -11,7 +11,9 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -27,13 +29,20 @@ import java.util.zip.ZipOutputStream;
 /** Creates and verifies lossless ZIP archives. */
 public final class ArchiveService {
     private static final int BUFFER_SIZE = 64 * 1024;
+    // A normal DOS date avoids the 1980 sentinel and timezone-dependent extended timestamps.
+    private static final LocalDateTime REPRODUCIBLE_TIME = LocalDateTime.of(2000, 1, 1, 0, 0);
 
     /** Size of a candidate that passed full entry, size, and CRC verification. */
     public record Trial(int level, long archiveBytes) {}
 
     public record Result(Path archive, long inputBytes, long archiveBytes, int fileCount,
-                         int directoryCount, int level, Long targetBytes, boolean targetMet, List<Trial> trials) {
+                         int directoryCount, int level, Long targetBytes, boolean targetMet, List<Trial> trials,
+                         boolean reproducible) {
         public Result { trials = List.copyOf(trials); }
+        public Result(Path archive, long inputBytes, long archiveBytes, int fileCount,
+                      int directoryCount, int level, Long targetBytes, boolean targetMet, List<Trial> trials) {
+            this(archive, inputBytes, archiveBytes, fileCount, directoryCount, level, targetBytes, targetMet, trials, false);
+        }
         public Result(Path archive, long inputBytes, long archiveBytes, int fileCount,
                       int directoryCount, int level, Long targetBytes, boolean targetMet) {
             this(archive, inputBytes, archiveBytes, fileCount, directoryCount, level, targetBytes, targetMet,
@@ -50,10 +59,14 @@ public final class ArchiveService {
 
     /** A metadata-only preview, never reused as an instruction to write an archive. */
     public record Preview(Path archive, long inputBytes, int fileCount, int directoryCount,
-                          int level, Long targetBytes, List<PlannedEntry> entries, boolean compareLevels) {
+                          int level, Long targetBytes, List<PlannedEntry> entries, boolean compareLevels, boolean reproducible) {
         public Preview {
             entries = List.copyOf(entries);
             compareLevels = compareLevels || targetBytes != null;
+        }
+        public Preview(Path archive, long inputBytes, int fileCount, int directoryCount,
+                       int level, Long targetBytes, List<PlannedEntry> entries, boolean compareLevels) {
+            this(archive, inputBytes, fileCount, directoryCount, level, targetBytes, entries, compareLevels, false);
         }
         public Preview(Path archive, long inputBytes, int fileCount, int directoryCount,
                        int level, Long targetBytes, List<PlannedEntry> entries) {
@@ -83,7 +96,13 @@ public final class ArchiveService {
     /** Includes the requested all-level comparison mode in the metadata-only preview. */
     public Preview preview(List<Path> inputs, Path output, int level, Long targetBytes,
                            boolean compareLevels, BooleanSupplier cancelled) throws IOException {
-        PreparedPlan prepared = prepare(inputs, output, level, targetBytes, cancelled);
+        return preview(inputs, output, level, targetBytes, compareLevels, false, cancelled);
+    }
+
+    /** Reproducible mode sorts ZIP names and uses fixed stored timestamps, without changing sources. */
+    public Preview preview(List<Path> inputs, Path output, int level, Long targetBytes,
+                           boolean compareLevels, boolean reproducible, BooleanSupplier cancelled) throws IOException {
+        PreparedPlan prepared = prepare(inputs, output, level, targetBytes, reproducible, cancelled);
         Plan plan = prepared.plan();
         List<PlannedEntry> entries = new ArrayList<>();
         for (Item item : plan.items()) {
@@ -93,11 +112,11 @@ public final class ArchiveService {
         }
         checkCancelled(cancelled);
         return new Preview(prepared.destination(), plan.bytes(), plan.files(), plan.directories(),
-                level, targetBytes, entries, compareLevels);
+                level, targetBytes, entries, compareLevels, reproducible);
     }
 
     private PreparedPlan prepare(List<Path> inputs, Path output, int level, Long targetBytes,
-                                 BooleanSupplier cancelled) throws IOException {
+                                 boolean reproducible, BooleanSupplier cancelled) throws IOException {
         if (level < 0 || level > 9) throw new IllegalArgumentException("Compression level must be between 0 and 9.");
         if (targetBytes != null && targetBytes < 1) throw new IllegalArgumentException("The target size must be greater than zero.");
         if (inputs == null || inputs.isEmpty()) throw new IllegalArgumentException("Add at least one file or folder.");
@@ -125,6 +144,12 @@ public final class ArchiveService {
             }
         }
 
+        if (reproducible) {
+            checkCancelled(cancelled);
+            List<Item> ordered = new ArrayList<>(plan.items());
+            ordered.sort(Comparator.comparing(Item::entryName));
+            plan = new Plan(List.copyOf(ordered), plan.bytes(), plan.files(), plan.directories());
+        }
         checkCancelled(cancelled);
         return new PreparedPlan(destination, plan);
     }
@@ -140,8 +165,18 @@ public final class ArchiveService {
      */
     public Result compress(List<Path> inputs, Path output, int level, Long targetBytes,
                            boolean compareLevels, ProgressListener progress, BooleanSupplier cancelled) throws IOException {
+        return compress(inputs, output, level, targetBytes, compareLevels, false, progress, cancelled);
+    }
+
+    /**
+     * Opt-in reproducible layout: ZIP names sorted by Java String order and stored local timestamps
+     * fixed to 2000-01-01 00:00. Identical bytes require the same naming, level, and ZIP implementation.
+     */
+    public Result compress(List<Path> inputs, Path output, int level, Long targetBytes,
+                           boolean compareLevels, boolean reproducible, ProgressListener progress,
+                           BooleanSupplier cancelled) throws IOException {
         ProgressListener listener = progress == null ? (step, steps, done, total, detail) -> {} : progress;
-        PreparedPlan prepared = prepare(inputs, output, level, targetBytes, cancelled);
+        PreparedPlan prepared = prepare(inputs, output, level, targetBytes, reproducible, cancelled);
         Path destination = prepared.destination();
         Path parent = destination.getParent();
         Plan plan = prepared.plan();
@@ -160,7 +195,7 @@ public final class ArchiveService {
                 Path temporary = Files.createTempFile(parent, ".byteshrink-", ".zip.tmp");
                 temporaryFiles.add(temporary);
                 int progressStep = attempt;
-                writeZip(plan, temporary, candidateLevel, totalBytes,
+                writeZip(plan, temporary, candidateLevel, reproducible, totalBytes,
                         (done, detail) -> listener.onProgress(progressStep, levels.length, done, totalBytes, detail), cancelled);
                 verifyZip(temporary, plan, cancelled);
                 long candidateBytes = Files.size(temporary);
@@ -199,7 +234,7 @@ public final class ArchiveService {
             }
             temporaryFiles.remove(best.path());
             return new Result(destination, plan.bytes(), Files.size(destination), plan.files(),
-                    plan.directories(), best.level(), targetBytes, targetMet, trials);
+                    plan.directories(), best.level(), targetBytes, targetMet, trials, reproducible);
         } finally {
             for (Path temporary : temporaryFiles) Files.deleteIfExists(temporary);
         }
@@ -290,7 +325,7 @@ public final class ArchiveService {
         return cleaned.toString();
     }
 
-    private void writeZip(Plan plan, Path temporary, int level, long totalBytes,
+    private void writeZip(Plan plan, Path temporary, int level, boolean reproducible, long totalBytes,
                           EntryProgress progress, BooleanSupplier cancelled) throws IOException {
         long completed = 0;
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(temporary)))) {
@@ -299,8 +334,11 @@ public final class ArchiveService {
             for (Item item : plan.items()) {
                 checkCancelled(cancelled);
                 ZipEntry entry = new ZipEntry(item.entryName());
-                try { entry.setTime(Files.getLastModifiedTime(item.source()).toMillis()); }
-                catch (IOException ignored) { /* Timestamps are optional metadata. */ }
+                if (reproducible) entry.setTimeLocal(REPRODUCIBLE_TIME);
+                else {
+                    try { entry.setTime(Files.getLastModifiedTime(item.source()).toMillis()); }
+                    catch (IOException ignored) { /* Timestamps are optional metadata. */ }
+                }
                 zip.putNextEntry(entry);
                 if (!item.directory()) {
                     checkSourceUnchanged(item);

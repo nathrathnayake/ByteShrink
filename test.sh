@@ -15,3 +15,4 @@ java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.
 java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchivePreviewSmokeTest
 java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveComparisonSmokeTest
 java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveSourceVerificationSmokeTest
+java -ea -Djava.awt.headless=true -cp build/classes:build/test-classes dev.nath.byteshrink.ArchiveReproducibleSmokeTest

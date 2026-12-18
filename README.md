@@ -9,6 +9,7 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Offers ZIP/Deflate levels 0–9, from store-only to maximum compression.
 - Can compare every level and keep the smallest verified result, with or without a maximum archive size.
 - Reports the actual size and savings of each verified candidate and identifies the ZIP saved.
+- Offers an opt-in reproducible ZIP layout with sorted entry names and fixed stored timestamps for repeatable builds.
 - Verifies that every planned file and folder is present, no unexpected entries exist, each decoded file's size matches its planned source size, and its size and CRC match the ZIP metadata before replacing the destination.
 - Keeps folder structure, supports empty folders, and avoids collisions when selected items have the same name.
 - Leaves the original files untouched. Cancellation is checked during folder scanning, writing, and verification; temporary archives are removed.
@@ -109,6 +110,30 @@ Comparison can also be previewed without writing candidates or output folders:
 ```
 
 The preview describes the all-level mode and planned entries; actual candidate sizes are available only after compression. Comparison cannot guarantee an arbitrary target size or a reduction for already-compressed input, and no alternate candidate archives are retained.
+
+## Create reproducible ZIPs
+
+Enable **Reproducible ZIP (sorted entries, fixed timestamps)** in the desktop app, or add `--reproducible` in CLI compression mode. ByteShrink sorts entries by their case-sensitive ZIP names using Java String order and stores every file/folder timestamp as **2000-01-01 00:00**, a fixed local ZIP time without a timezone tag. Preview and completion reports identify this mode. Original names, contents, and filesystem timestamps are unchanged; source safety checks and full ZIP verification still apply.
+
+```bash
+# A fixed level for repeatable build artifacts:
+./run.sh --cli --reproducible --output release.zip --level 6 ./project-folder
+
+# Compare all ten levels using the same reproducible layout:
+./run.sh --cli --reproducible --compare --output smallest.zip ./project-folder
+
+# Combine reproducibility with a best-effort target:
+./run.sh --cli --reproducible --target-mb 25 --output upload.zip ./project-folder
+
+# Review sorted entries and the timestamp policy without writing files:
+./run.sh --cli --reproducible --dry-run --output release.zip ./project-folder
+```
+
+`--reproducible` takes no value and must appear before `--`. An input literally named `--reproducible` can still be archived with `--cli --output backup.zip -- --reproducible`. This flag applies to compression and preview; inspection and source verification can read reproducible ZIPs without a special option.
+
+Byte-for-byte repeatability requires the same ZIP entry names, types, contents, compression level/settings, and Java ZIP/Deflate implementation. Different source modification times, filesystem traversal orders, and JVM timezones do not affect this mode's stored layout. Keep the same selection order for duplicate root names so their suffixes refer to the same originals. ZIP/Deflate bytes can differ across JDK or compression-library versions. Keep inputs stable during each run; this mode does not create a filesystem snapshot or guarantee a target size.
+
+This option intentionally replaces stored source timestamps with the fixed date; it does not preserve original timestamps for later extraction. Without the option, ByteShrink continues storing available source timestamps. Reproducible mode does not sort or rename the original files, add payload transformations, or retain alternate candidate archives.
 
 ## Preview before creating a ZIP
 
@@ -227,7 +252,15 @@ var result = new ArchiveService().compress(
 var verification = new ArchiveSourceVerifier().verify(
         List.of(Path.of("notes.txt")), Path.of("backup.zip"), null, null);
 System.out.println(verification.matches());
+
+// New overload: compareLevels=false, reproducible=true.
+var repeatable = new ArchiveService().compress(
+        List.of(Path.of("notes.txt")), Path.of("repeatable.zip"), 6, null, false, true, null, null);
+var planned = new ArchiveService().preview(
+        List.of(Path.of("notes.txt")), Path.of("repeatable.zip"), 6, null, false, true, null);
 ```
+
+The new compression and preview overloads accept `compareLevels` followed by `reproducible`. `Result.reproducible()` and `Preview.reproducible()` record the requested layout. Existing overloads and result/preview constructors keep reproducibility disabled by default.
 
 `ArchiveSourceVerifier.verify` accepts an optional status-message listener and cancellation supplier. Thread interruption always cancels. Its immutable result contains every matched or different entry, with `matchedEntries()` and `differences()` counts; errors and cancellation return no completed result.
 
@@ -250,6 +283,7 @@ Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/con
 Preview checks compare file hashes, modification times, and folder trees before and after successful, invalid, and cancelled previews. They cover duplicate/overlapping roots, source-to-entry mapping, symbolic-link aliases, unsupported nested links, preflight name collisions, literal-backslash names and real folder boundaries, read-only desktop sorting and name/source search, Unicode/control-character display, the packaged `--dry-run` CLI, byte-for-byte agreement with the actual ZIP, and fresh scans after inputs change.
 Comparison checks cross-check all ten reported sizes against independently created single-level ZIPs, verify the selected ZIP byte for byte, exercise equal-size tie selection and target outcomes, and check immutable results, read-only desktop sorting, packaged CLI reports, no-write previews, literal flag filenames, cancellation, changed-source safety, and temporary-file cleanup.
 Source-verification checks cover all-level ByteShrink ZIPs and independently written ZIPs, Unicode and empty entries, overlapping/duplicate inputs, archive exclusion, all five status codes, same-size/same-mtime edits beyond two buffers, corrupt extra entries, conflicting paths, unsupported links, initial/streaming cancellation and interruption, changing originals and archives, immutable results, headless table sorting and combined name/difference filtering, literal punctuation and escaped/Unicode names, reset behavior, and packaged CLI exit codes and literal filenames. File hashes, modification times, and folder trees check that successful, mismatched, cancelled, and failed reads and report searches preserve data and do not extract or create files.
+Reproducibility checks compare complete ZIP bytes from equivalent source trees with different creation/selection orders and timestamps, then rebuild in single-level, comparison, and target-size modes. They verify fixed entry times and sorted names, byte-for-byte source agreement, no-write previews, legacy defaults and constructors, read-only desktop reports, packaged CLI output across UTC/Auckland/Los Angeles JVM timezones, literal flag filenames, invalid arguments, cancellation, changing-input safety, and temporary-file cleanup.
 
 ## ZIP level guide
 

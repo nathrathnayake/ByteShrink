@@ -34,6 +34,7 @@ final class ArchiveResultPanel extends JPanel {
                 : result.bytesSaved() == 0 ? "The ZIP is the same size as the input."
                 : "The ZIP is " + numbers.format(-result.bytesSaved()) + " bytes larger than the input."));
         summary.add(new JLabel("Saved compression level: " + result.level()));
+        if (result.reproducible()) summary.add(new JLabel(ArchiveText.REPRODUCIBLE_LAYOUT));
         if (result.targetBytes() != null) {
             summary.add(new JLabel("Target: " + numbers.format(result.targetBytes()) + " bytes • "
                     + (result.targetMet() ? "met" : "could not be reached losslessly")));

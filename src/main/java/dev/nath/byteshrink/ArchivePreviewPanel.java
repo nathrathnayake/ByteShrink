@@ -39,6 +39,7 @@ final class ArchivePreviewPanel extends JPanel {
                 ? "Compression: levels 0–9 • target " + numbers.format(preview.targetBytes()) + " bytes (best effort)"
                 : preview.compareLevels() ? "Compression: levels 0–9 • keep the smallest verified ZIP"
                 : "Compression: level " + preview.level()));
+        if (preview.reproducible()) summary.add(new JLabel(ArchiveText.REPRODUCIBLE_LAYOUT));
 
         DefaultTableModel model = new DefaultTableModel(new String[] { "Entry", "Type", "Size (bytes)", "Source" }, 0) {
             @Override public boolean isCellEditable(int row, int column) { return false; }
