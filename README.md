@@ -10,7 +10,7 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Can compare every level and keep the smallest verified result, with or without a maximum archive size.
 - Reports the actual size and savings of each verified candidate and identifies the ZIP saved.
 - Offers an opt-in reproducible ZIP layout with sorted entry names and fixed stored timestamps for repeatable builds.
-- Verifies that every planned file and folder is present, no unexpected entries exist, each decoded file's size matches its planned source size, and its size and CRC match the ZIP metadata before replacing the destination.
+- Verifies that every planned file and folder is present, no unexpected entries exist, each decoded file's size matches its planned source size, folder entries have zero content bytes, and every entry's size and CRC match the ZIP metadata before replacing the destination.
 - Keeps folder structure, supports empty folders, and avoids collisions when selected items have the same name.
 - Leaves the original files untouched. Cancellation is checked during folder scanning, writing, and verification; temporary archives are removed.
 - Checks for input-file changes during compression; detected changes preserve any previous destination and remove temporary archives.
@@ -31,6 +31,8 @@ Lossless compression cannot guarantee that any input will fit an arbitrary targe
 When a target size is set or **Compare all levels** / `--compare` is enabled, ByteShrink writes and verifies candidates at levels 0 through 9. That can take longer and use temporary disk space for the best result found so far plus the candidate being tested. With neither option, it creates one archive at the selected level. Comparison reads the inputs up to ten times; keep them stable while it runs.
 
 Before saving, ByteShrink reopens the selected ZIP and repeats its entry, size, and CRC verification, then confirms its total size still matches the verified candidate's recorded size. Detected corruption, size changes, or cancellation abort without replacing an existing destination, and temporary candidates are removed. This final check adds one read of the selected ZIP in single-level, comparison, and target-size modes; it does not recompress or reread the original file contents. Progress shows **Rechecking selected ZIP before saving…** during this step.
+
+Folder entries undergo the same size and CRC readback as file entries, with an expected content size of zero. A bad folder CRC or unexpected folder payload is rejected before saving. Verification stops as soon as any entry exceeds its planned size.
 
 ByteShrink checks each planned regular file's size, modification time, identity, and type before and after reading it, and checks all planned files again before replacing the destination. Detected changes or unavailable inputs cause the run to fail; pause edits to that file and retry. These checks also apply between compression levels in target-size mode. They do not create a filesystem snapshot: changes that preserve all checked metadata, newly added files, or changes after the final check may not be detected. Keep inputs stable while compression runs.
 
@@ -274,6 +276,7 @@ The new compression and preview overloads accept `compareLevels` followed by `re
 The integration check compresses text and random binary data, checks that the entries round-trip byte for byte, and checks that an impossible target is reported accurately.
 Service checks also cover omitted progress callbacks across compression modes, empty-folder preservation, and cancellation without replacing an existing destination or leaving temporary archives.
 Selected-ZIP safety checks inject a CRC mismatch, a valid ZIP comment that changes the recorded archive size, or shortened/enlarged file contents with valid ZIP metadata and padding that preserves the total archive size. They cover single-level, comparison, and target-size runs with new/existing destinations, cancellation during the final streaming recheck, unchanged original/destination bytes and modification times, and temporary-file cleanup.
+Folder-entry checks corrupt a folder CRC or insert a valid nonempty folder payload while retaining the same ZIP byte count. They cover all compression modes and both source/reproducible timestamp policies, checking source-folder preservation, new/existing destination safety, and cleanup.
 Changed-input checks grow a file during writing, edit a nested file between target-size candidates, and remove a file after ZIP verification; each case checks both new and existing destinations, source safety, and temporary-archive cleanup.
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, unsupported launch arguments, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.

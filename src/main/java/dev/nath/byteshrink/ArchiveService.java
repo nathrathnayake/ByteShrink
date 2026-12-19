@@ -402,7 +402,7 @@ public final class ArchiveService {
                 if (expected.directory() != entry.isDirectory()) {
                     throw new IOException("Archive verification found an entry with the wrong type: " + entry.getName());
                 }
-                if (entry.isDirectory()) continue;
+                long expectedSize = expected.directory() ? 0 : expected.attributes().size();
                 CRC32 crc = new CRC32();
                 long size = 0;
                 try (InputStream input = new BufferedInputStream(zip.getInputStream(entry))) {
@@ -411,9 +411,10 @@ public final class ArchiveService {
                         checkCancelled(cancelled);
                         crc.update(buffer, 0, read);
                         size += read;
+                        if (size > expectedSize) throw new IOException("Archive verification failed for " + entry.getName());
                     }
                 }
-                if (size != expected.attributes().size() || size != entry.getSize() || crc.getValue() != entry.getCrc()) {
+                if (size != expectedSize || size != entry.getSize() || crc.getValue() != entry.getCrc()) {
                     throw new IOException("Archive verification failed for " + entry.getName());
                 }
             }

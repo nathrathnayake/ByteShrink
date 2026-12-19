@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Random;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -82,6 +83,7 @@ public final class ArchiveServiceSmokeTest {
             checkChangingInputs(root);
             checkOptionalProgress(root);
             checkSelectedZipSafety();
+            checkDirectoryZipSafety();
 
             Path protectedArchive = root.resolve("protected.zip");
             byte[] keepExisting = "preserve existing destination".getBytes(StandardCharsets.UTF_8);
@@ -173,6 +175,72 @@ public final class ArchiveServiceSmokeTest {
         System.out.println("PASS: selected ZIP is rechecked before saving (CRC, archive and planned file sizes, all compression modes, cancellation, destination safety, and cleanup)");
     }
 
+    private static void checkDirectoryZipSafety() throws Exception {
+        Path root = Files.createTempDirectory(Path.of("build"), "directory-zip-safety-").toAbsolutePath();
+        byte[] previous = "Keep the previous destination intact.".getBytes(StandardCharsets.UTF_8);
+        try {
+            for (String mode : List.of("single", "compare", "target")) {
+                for (boolean reproducible : List.of(false, true)) {
+                    for (String damage : List.of("crc", "payload")) {
+                        for (boolean existing : List.of(false, true)) {
+                            Path directory = Files.createDirectory(root.resolve(mode + "-" + reproducible + "-" + damage + "-" + existing));
+                            Path source = Files.createDirectory(directory.resolve("empty"));
+                            Path destination = directory.resolve("archive.zip");
+                            if (existing) Files.write(destination, previous);
+                            FileTime sourceTime = Files.getLastModifiedTime(source);
+                            FileTime destinationTime = existing ? Files.getLastModifiedTime(destination) : null;
+                            boolean[] changed = { false };
+                            boolean rejected = false;
+                            try {
+                                new ArchiveService().compress(List.of(source), destination, 6,
+                                        mode.equals("target") ? 1_000_000L : null, mode.equals("compare"), reproducible,
+                                        (step, steps, done, total, detail) -> {
+                                            if (step != steps || !detail.startsWith("Verified compression level ") || changed[0]) return;
+                                            changed[0] = true;
+                                            try {
+                                                if (damage.equals("crc")) damageSelectedZip(directory, "crc", new byte[0]);
+                                                else replaceDirectoryPayload(directory);
+                                            } catch (IOException error) { throw new java.io.UncheckedIOException(error); }
+                                        }, null);
+                            } catch (IOException expected) { rejected = true; }
+                            check(changed[0] && rejected, "compression published a directory entry with invalid CRC or nonempty payload");
+                            check(Files.isDirectory(source) && Files.getLastModifiedTime(source).equals(sourceTime), "directory verification changed the original folder");
+                            try (var contents = Files.list(source)) {
+                                check(contents.findAny().isEmpty(), "directory verification created or extracted source contents");
+                            }
+                            if (existing) {
+                                check(java.util.Arrays.equals(Files.readAllBytes(destination), previous)
+                                        && Files.getLastModifiedTime(destination).equals(destinationTime), "directory failure touched an existing destination");
+                            } else check(!Files.exists(destination), "directory failure published a new destination");
+                            try (var contents = Files.list(directory)) {
+                                check(contents.count() == (existing ? 2 : 1), "directory failure left temporary files");
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+        System.out.println("PASS: directory entries require zero payload and valid CRC in all compression and timestamp modes, preserving folders and destinations");
+    }
+
+    private static void replaceDirectoryPayload(Path directory) throws IOException {
+        List<Path> candidates;
+        try (var paths = Files.list(directory)) {
+            candidates = paths.filter(path -> path.getFileName().toString().startsWith(".byteshrink-")).toList();
+        }
+        check(candidates.size() == 1, "test expected the retained best directory candidate");
+        Path selected = candidates.get(0);
+        int originalSize = Math.toIntExact(Files.size(selected));
+        Files.write(selected, zipWithReplacement(originalSize, "empty/", new byte[] { 7 }, true));
+        ArchiveInspector.Result intact = new ArchiveInspector().inspect(selected, null, null);
+        check(intact.fileCount() == 0 && intact.directoryCount() == 1 && intact.contentBytes() == 1
+                && intact.archiveBytes() == originalSize, "directory fixture is invalid or changed the total archive size");
+    }
+
     private static void damageSelectedZip(Path directory, String damage, byte[] original) throws IOException {
         List<Path> candidates;
         try (var files = Files.list(directory)) {
@@ -216,10 +284,23 @@ public final class ArchiveServiceSmokeTest {
     }
 
     private static byte[] zipWithReplacement(int archiveBytes, byte[] replacement) throws IOException {
+        return zipWithReplacement(archiveBytes, "notes.bin", replacement, false);
+    }
+
+    private static byte[] zipWithReplacement(int archiveBytes, String name, byte[] replacement, boolean stored) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(buffer)) {
             zip.setLevel(9);
-            zip.putNextEntry(new ZipEntry("notes.bin"));
+            ZipEntry entry = new ZipEntry(name);
+            if (stored) {
+                CRC32 crc = new CRC32();
+                crc.update(replacement);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(replacement.length);
+                entry.setCompressedSize(replacement.length);
+                entry.setCrc(crc.getValue());
+            }
+            zip.putNextEntry(entry);
             zip.write(replacement);
             zip.closeEntry();
         }
