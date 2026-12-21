@@ -45,7 +45,7 @@ import java.util.concurrent.CancellationException;
 
 /** Desktop entry point for ByteShrink. */
 public final class ArchiveMateApp {
-    private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--compare] [--reproducible] [--dry-run] [--] <file-or-folder>...";
+    private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--compare] [--reproducible] [--dry-run] [--quiet] [--] <file-or-folder>...";
     private static final String INSPECT_USAGE = "Usage: java -jar byteshrink.jar --inspect <archive.zip>";
     private static final String VERIFY_USAGE = "Usage: java -jar byteshrink.jar --verify [--] <archive.zip> <original-file-or-folder>...";
 
@@ -686,6 +686,7 @@ public final class ArchiveMateApp {
                   --compare          Compare all ten levels without requiring a target size.
                   --reproducible     Sort entries and store fixed 2000-01-01 timestamps.
                   --dry-run          Preview entries and uncompressed sizes without creating files.
+                  --quiet            Suppress compression progress; keep summaries and errors.
                   --help, -h          Show this help without opening the desktop app.
                   --                  Treat all remaining arguments as input paths.
 
@@ -831,6 +832,7 @@ public final class ArchiveMateApp {
         boolean dryRun = false;
         boolean compareLevels = false;
         boolean reproducible = false;
+        boolean quiet = false;
         List<Path> inputs = new ArrayList<>();
         try {
             boolean inputPathsOnly = false;
@@ -847,6 +849,7 @@ public final class ArchiveMateApp {
                     case "--dry-run" -> dryRun = true;
                     case "--compare" -> compareLevels = true;
                     case "--reproducible" -> reproducible = true;
+                    case "--quiet" -> quiet = true;
                     case "--" -> inputPathsOnly = true;
                     default -> {
                         if (args[i].startsWith("-")) {
@@ -862,12 +865,13 @@ public final class ArchiveMateApp {
                 printPreview(new ArchiveService().preview(inputs, output, level, targetBytes, compareLevels, reproducible, () -> false));
                 return;
             }
+            ArchiveService.ProgressListener progress = quiet ? null : (step, steps, done, total, detail) -> {
+                int percent = (int) Math.round(((double) step + (double) done / Math.max(1, total)) * 100 / steps);
+                System.err.print("\r" + Math.min(100, percent) + "%  " + ArchiveText.escape(detail) + "       ");
+            };
             ArchiveService.Result result = new ArchiveService().compress(inputs, output, level, targetBytes, compareLevels, reproducible,
-                    (step, steps, done, total, detail) -> {
-                        int percent = (int) Math.round(((double) step + (double) done / Math.max(1, total)) * 100 / steps);
-                        System.err.print("\r" + Math.min(100, percent) + "%  " + ArchiveText.escape(detail) + "       ");
-                    }, () -> false);
-            System.err.println();
+                    progress, () -> false);
+            if (!quiet) System.err.println();
             System.out.println("Created and verified " + ArchiveText.escape(result.archive().toString()));
             System.out.println("Input: " + humanBytes(result.inputBytes()) + " | ZIP: " + humanBytes(result.archiveBytes()));
             System.out.println(result.bytesSaved() >= 0 ? "Saved " + humanBytes(result.bytesSaved())

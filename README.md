@@ -71,6 +71,14 @@ To display the options without opening the desktop app:
 ./run.sh --cli --output backup.zip --level 9 ./Documents ./notes.txt
 ```
 
+For scripts or scheduled jobs, add `--quiet` to suppress compression progress on standard error:
+
+```bash
+./run.sh --cli --quiet --output backup.zip --level 9 ./Documents ./notes.txt
+```
+
+Successful quiet compression leaves standard error empty. Completion summaries and comparison tables still go to standard output, errors still go to standard error, and exit statuses are unchanged. `--quiet` takes no value and applies only to `--cli`; it is also accepted with `--dry-run`, which already has no progress output. Put the flag before `--`. To archive an input literally named `--quiet`, use `--cli --output backup.zip -- --quiet`.
+
 To try to keep the archive under 25 MB:
 
 ```bash
@@ -280,6 +288,7 @@ Folder-entry checks corrupt a folder CRC or insert a valid nonempty folder paylo
 Changed-input checks grow a file during writing, edit a nested file between target-size candidates, and remove a file after ZIP verification; each case checks both new and existing destinations, source safety, and temporary-archive cleanup.
 Headless Swing checks also cover removing single, adjacent, separated, and all input selections, plus removing an empty selection.
 The built JAR is checked in a headless environment with help flags, unsupported launch arguments, missing option values, unknown options, preservation of existing outputs on argument errors, and input filenames that look like options.
+Quiet-mode checks capture standard output and error separately across single-level, comparison, target-size, reproducible, and dry-run commands. They check identical ZIP bytes and summaries, lossless contents, visible errors, literal `--quiet` filenames, unchanged original/destination bytes and modification times, and no output folders or temporary files on invalid commands.
 On Unix filesystems, CLI display checks use source and archive filenames containing literal backslashes, tabs, newlines, carriage returns, and Escape characters. They verify escaped progress and success summaries, unchanged source/archive bytes and modification times, no extraction or renaming, and byte-for-byte ZIP contents.
 Target-size checks cover decimal/scientific notation, fractional-byte rounding, one-byte and maximum byte counts, malformed values, and extreme exponents. Packaged CLI checks run with a 32 MB heap and verify prompt errors in compression and dry-run modes, unchanged source/destination bytes and modification times, no output folders on invalid targets, and a lossless round trip for a valid target.
 Inspector checks cover ZIPs created independently and by ByteShrink, Unicode/control-character names, empty ZIPs/files/folders, corrupt payloads, duplicate entries, cancellation, changed archives, no extraction or archive modification, the desktop table with combined name/type filters and reset behaviour, literal option-like archive filenames, and success/error behaviour through the built JAR.

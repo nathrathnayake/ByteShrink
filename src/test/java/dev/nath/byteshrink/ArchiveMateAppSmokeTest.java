@@ -49,6 +49,127 @@ public final class ArchiveMateAppSmokeTest {
         checkCliTargetSizes();
         System.out.println("PASS: target-size CLI validation runs with a bounded heap, preserves existing files, and round-trips valid input");
         checkCliFilenameDisplay();
+        checkCliQuiet();
+        System.out.println("PASS: CLI quiet mode preserves summaries, ZIP bytes, errors, literal filenames, and original-file safety");
+    }
+
+    private static void checkCliQuiet() throws Exception {
+        Path directory = Files.createTempDirectory(Path.of("build"), "cli-quiet-").toAbsolutePath();
+        byte[] original = new byte[8192];
+        for (int i = 0; i < original.length; i++) original[i] = (byte) (i * 31 + i / 7);
+        byte[] literal = "Literal --quiet input".getBytes(StandardCharsets.UTF_8);
+        String previous = "Keep this previous destination intact.";
+        try {
+            Path source = Files.write(directory.resolve("notes.bin"), original);
+            Path existing = Files.writeString(directory.resolve("existing.zip"), previous);
+            Path literalSource = Files.write(directory.resolve("--quiet"), literal);
+            var sourceTime = Files.getLastModifiedTime(source);
+            var existingTime = Files.getLastModifiedTime(existing);
+            var literalTime = Files.getLastModifiedTime(literalSource);
+            Path archive = directory.resolve("archive.zip");
+            for (List<String> options : List.of(List.<String>of(), List.of("--compare"),
+                    List.of("--target-mb", "0.0000019"), List.of("--reproducible", "--compare"))) {
+                List<String> arguments = new ArrayList<>(List.of("--cli", "--output", "archive.zip", "--level", "6"));
+                arguments.addAll(options);
+                arguments.add("notes.bin");
+                CliOutput normal = runCapturedCli(directory, arguments.toArray(String[]::new));
+                if (normal.status() != 0) throw new AssertionError("Normal compression failed: " + normal);
+                byte[] normalZip = Files.readAllBytes(archive);
+                arguments.add("--quiet");
+                CliOutput quiet = runCapturedCli(directory, arguments.toArray(String[]::new));
+                if (quiet.status() != 0 || !quiet.stderr().isEmpty() || !normal.stderr().contains("%")
+                        || !quiet.stdout().equals(normal.stdout()) || !quiet.stdout().contains("Created and verified ")
+                        || !quiet.stdout().contains("Compression level: ")
+                        || !Arrays.equals(Files.readAllBytes(archive), normalZip)) {
+                    throw new AssertionError("Quiet mode changed ZIP bytes or reports for " + options + ": " + quiet);
+                }
+                if (!options.isEmpty() && quiet.stdout().lines().filter(line -> line.matches("[0-9]\\t.*")).count() != 10) {
+                    throw new AssertionError("Quiet mode omitted comparison rows: " + quiet.stdout());
+                }
+                try (ZipFile zip = new ZipFile(archive.toFile())) {
+                    var entry = zip.getEntry("notes.bin");
+                    if (zip.size() != 1 || entry == null) throw new AssertionError("Quiet ZIP entry is missing");
+                    try (var input = zip.getInputStream(entry)) {
+                        if (!Arrays.equals(input.readAllBytes(), original)) throw new AssertionError("Quiet ZIP changed source bytes");
+                    }
+                }
+            }
+            CliOutput preview = runCapturedCli(directory, "--cli", "--quiet", "--dry-run", "--compare", "--reproducible",
+                    "--output", "preview/nested/archive.zip", "notes.bin");
+            if (preview.status() != 0 || !preview.stderr().isEmpty() || !preview.stdout().contains("Dry run:")
+                    || !preview.stdout().contains(ArchiveText.REPRODUCIBLE_LAYOUT) || Files.exists(directory.resolve("preview"))) {
+                throw new AssertionError("Quiet preview lost its report or created output: " + preview);
+            }
+            for (List<String> invalid : List.of(List.of("--unknown"), List.of("--level", "10"), List.of("missing.bin"))) {
+                for (String destination : List.of("existing.zip", "new-output/nested/archive.zip")) {
+                    List<String> arguments = new ArrayList<>(List.of("--cli", "--quiet", "--output", destination, "notes.bin"));
+                    arguments.addAll(invalid);
+                    CliOutput error = runCapturedCli(directory, arguments.toArray(String[]::new));
+                    if (error.status() != 1 || !error.stdout().isEmpty() || !error.stderr().startsWith("ByteShrink: ")) {
+                        throw new AssertionError("Quiet mode hid an error or reported completion: " + error);
+                    }
+                }
+            }
+            CliOutput unsafe = runCapturedCli(directory, "--cli", "--quiet", "--output", "notes.bin", "notes.bin");
+            if (unsafe.status() != 1 || !unsafe.stdout().isEmpty() || !unsafe.stderr().startsWith("ByteShrink: ")) {
+                throw new AssertionError("Quiet mode did not reject overwriting an original: " + unsafe);
+            }
+            for (boolean quiet : List.of(false, true)) {
+                List<String> arguments = new ArrayList<>(List.of("--cli"));
+                if (quiet) arguments.add("--quiet");
+                arguments.addAll(List.of("--output", "literal.zip", "--", "--quiet"));
+                CliOutput result = runCapturedCli(directory, arguments.toArray(String[]::new));
+                if (result.status() != 0 || (quiet ? !result.stderr().isEmpty() : !result.stderr().contains("%"))) {
+                    throw new AssertionError("Literal --quiet changed progress behavior: " + result);
+                }
+                try (ZipFile zip = new ZipFile(directory.resolve("literal.zip").toFile())) {
+                    var entry = zip.getEntry("--quiet");
+                    if (zip.size() != 1 || entry == null) throw new AssertionError("Literal --quiet entry is missing");
+                    try (var input = zip.getInputStream(entry)) {
+                        if (!Arrays.equals(input.readAllBytes(), literal)) throw new AssertionError("Literal --quiet contents changed");
+                    }
+                }
+            }
+            if (!Arrays.equals(Files.readAllBytes(source), original) || !Files.getLastModifiedTime(source).equals(sourceTime)
+                    || !Files.readString(existing).equals(previous) || !Files.getLastModifiedTime(existing).equals(existingTime)
+                    || !Arrays.equals(Files.readAllBytes(literalSource), literal)
+                    || !Files.getLastModifiedTime(literalSource).equals(literalTime)) {
+                throw new AssertionError("Quiet commands changed an original or unrelated destination");
+            }
+            try (var files = Files.list(directory)) {
+                if (!files.map(path -> path.getFileName().toString()).sorted().toList()
+                        .equals(List.of("--quiet", "archive.zip", "existing.zip", "literal.zip", "notes.bin"))) {
+                    throw new AssertionError("Quiet commands created output folders or left temporary files");
+                }
+            }
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private record CliOutput(int status, String stdout, String stderr) {}
+
+    private static CliOutput runCapturedCli(Path directory, String... arguments) throws Exception {
+        Path stdout = Files.createTempFile(directory, "stdout-", ".log");
+        Path stderr = Files.createTempFile(directory, "stderr-", ".log");
+        try {
+            List<String> command = new ArrayList<>(List.of(
+                    Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "-Djava.awt.headless=true", "-jar", Path.of("build/byteshrink.jar").toAbsolutePath().toString()));
+            command.addAll(List.of(arguments));
+            Process process = new ProcessBuilder(command).directory(directory.toFile())
+                    .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly().waitFor();
+                throw new AssertionError("Captured CLI command did not finish: " + Arrays.toString(arguments));
+            }
+            return new CliOutput(process.exitValue(), Files.readString(stdout), Files.readString(stderr));
+        } finally {
+            Files.deleteIfExists(stdout);
+            Files.deleteIfExists(stderr);
+        }
     }
 
     private static void checkCliFilenameDisplay() throws Exception {
@@ -438,7 +559,7 @@ public final class ArchiveMateAppSmokeTest {
         }
         if (process.exitValue() != 0 || !output.contains("Usage:")
                 || !output.contains("--output") || !output.contains("--level")
-                || !output.contains("--target-mb") || !output.contains("best effort")) {
+                || !output.contains("--target-mb") || !output.contains("--quiet") || !output.contains("best effort")) {
             throw new AssertionError("CLI help failed for " + Arrays.toString(arguments) + ": " + output);
         }
     }
