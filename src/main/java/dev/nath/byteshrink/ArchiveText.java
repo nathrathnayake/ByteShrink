@@ -7,9 +7,18 @@ final class ArchiveText {
     private ArchiveText() {}
 
     static String escape(String value) {
+        return escape(value, true);
+    }
+
+    /** Error messages may already contain escaped paths; retain those literal backslashes. */
+    static String errorMessage(Throwable error) {
+        return escape(String.valueOf(error.getMessage()), false);
+    }
+
+    private static String escape(String value, boolean escapeBackslashes) {
         StringBuilder result = new StringBuilder();
         for (char c : value.toCharArray()) {
-            if (c == '\\') result.append("\\\\");
+            if (escapeBackslashes && c == '\\') result.append("\\\\");
             else if (Character.isISOControl(c)) result.append(String.format("\\u%04X", (int) c));
             else result.append(c);
         }

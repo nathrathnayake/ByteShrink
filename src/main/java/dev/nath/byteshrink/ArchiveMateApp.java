@@ -736,7 +736,7 @@ public final class ArchiveMateApp {
                         + entry.compressedSize() + "\t" + String.format("%08X", entry.crc32()) + "\t" + entry.displayName());
             }
         } catch (Exception error) {
-            System.err.println("\nByteShrink: " + error.getMessage());
+            System.err.println("\nByteShrink: " + ArchiveText.errorMessage(error));
             System.exit(1);
         }
     }
@@ -758,7 +758,7 @@ public final class ArchiveMateApp {
             }
             if (paths.size() < 2) throw new IllegalArgumentException("Specify a ZIP archive and at least one original file or folder.");
         } catch (IllegalArgumentException error) {
-            System.err.println("ByteShrink: " + error.getMessage());
+            System.err.println("ByteShrink: " + ArchiveText.errorMessage(error));
             System.err.println(VERIFY_USAGE);
             System.exit(2);
             return;
@@ -779,7 +779,7 @@ public final class ArchiveMateApp {
             }
             if (!result.matches()) System.exit(1);
         } catch (Exception error) {
-            System.err.println("\nByteShrink: " + error.getMessage());
+            System.err.println("\nByteShrink: " + ArchiveText.errorMessage(error));
             System.exit(1);
         }
     }
@@ -881,7 +881,7 @@ public final class ArchiveMateApp {
             if (result.reproducible()) System.out.println(ArchiveText.REPRODUCIBLE_LAYOUT);
             if (result.trials().size() > 1) printComparison(result);
         } catch (Exception ex) {
-            System.err.println("ByteShrink: " + ex.getMessage());
+            System.err.println("ByteShrink: " + ArchiveText.errorMessage(ex));
             System.exit(1);
         }
     }

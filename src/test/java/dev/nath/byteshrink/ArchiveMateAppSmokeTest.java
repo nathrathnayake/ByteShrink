@@ -12,7 +12,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /** Headless checks for desktop input removal and command-line behavior. */
 public final class ArchiveMateAppSmokeTest {
@@ -51,6 +53,88 @@ public final class ArchiveMateAppSmokeTest {
         checkCliFilenameDisplay();
         checkCliQuiet();
         System.out.println("PASS: CLI quiet mode preserves summaries, ZIP bytes, errors, literal filenames, and original-file safety");
+        checkCliErrorDisplay();
+        System.out.println("PASS: CLI errors escape controls without changing exit statuses, existing escapes, originals, or archives");
+    }
+
+    private static void checkCliErrorDisplay() throws Exception {
+        Path directory = Files.createTempDirectory(Path.of("build"), "cli-errors-").toAbsolutePath();
+        String value = "bad\\value\tline\nreturn\resc\u001B\u007F\u0085";
+        String displayed = "bad\\value\\u0009line\\u000Areturn\\u000Desc\\u001B\\u007F\\u0085";
+        String displayedEntry = "bad\\\\value\\u0009line\\u000Areturn\\u000Desc\\u001B\\u007F\\u0085";
+        byte[] original = "Preserve this original and both ZIP fixtures.".getBytes(StandardCharsets.UTF_8);
+        try {
+            Path source = Files.write(directory.resolve("notes.txt"), original);
+            Path archive = directory.resolve("existing.zip");
+            try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+                zip.putNextEntry(new ZipEntry("notes.txt"));
+                zip.write(original);
+                zip.closeEntry();
+            }
+            Path conflicting = directory.resolve("conflicting.zip");
+            try (var zip = new ZipOutputStream(Files.newOutputStream(conflicting))) {
+                for (String suffix : List.of("", "/")) {
+                    zip.putNextEntry(new ZipEntry(value + suffix));
+                    zip.closeEntry();
+                }
+            }
+            byte[] archiveBefore = Files.readAllBytes(archive);
+            byte[] conflictingBefore = Files.readAllBytes(conflicting);
+            var sourceTime = Files.getLastModifiedTime(source);
+            var archiveTime = Files.getLastModifiedTime(archive);
+            var conflictingTime = Files.getLastModifiedTime(conflicting);
+            checkCliError(runCapturedCli(directory, "--cli", "--quiet", "--output", "existing.zip", "--level", value, "notes.txt"),
+                    1, "For input string: \"" + displayed + "\"");
+            checkCliError(runCapturedCli(directory, "--cli", "--quiet", "--output", "existing.zip", "notes.txt", "--" + value),
+                    1, "Unknown option: --" + displayed + ". Use -- before input paths that begin with '-'.");
+            checkCliError(runCapturedCli(directory, "--verify", "existing.zip", "--bad\tline\nreturn\resc\u001B"),
+                    2, "Unknown verification option: --bad\\u0009line\\u000Areturn\\u000Desc\\u001B. Use -- before literal paths.");
+            // The verifier already escapes ZIP labels; diagnostics must not escape them a second time.
+            checkCliError(runCapturedCli(directory, "--verify", "conflicting.zip", "notes.txt"),
+                    1, "ZIP has conflicting file/folder paths: " + displayedEntry + "/");
+            if (java.io.File.separatorChar != '\\') {
+                String missing = value + ".zip";
+                String displayedPath = directory + java.io.File.separator + displayed + ".zip";
+                for (boolean dryRun : List.of(false, true)) {
+                    for (String destination : List.of("existing.zip", "new-output/nested/archive.zip")) {
+                        List<String> arguments = new ArrayList<>(List.of("--cli", "--quiet", "--output", destination));
+                        if (dryRun) arguments.add("--dry-run");
+                        arguments.addAll(List.of("--", missing));
+                        checkCliError(runCapturedCli(directory, arguments.toArray(String[]::new)),
+                                1, "Input no longer exists: " + displayedPath);
+                    }
+                }
+                checkCliError(runCapturedCli(directory, "--inspect", missing),
+                        1, "ZIP archive is not a regular file: " + displayedPath);
+                checkCliError(runCapturedCli(directory, "--verify", missing, "notes.txt"), 1, displayedPath);
+                checkCliError(runCapturedCli(directory, "--verify", "existing.zip", missing),
+                        1, "Input no longer exists: " + displayedPath);
+            }
+            if (!Arrays.equals(Files.readAllBytes(source), original) || !Files.getLastModifiedTime(source).equals(sourceTime)
+                    || !Arrays.equals(Files.readAllBytes(archive), archiveBefore) || !Files.getLastModifiedTime(archive).equals(archiveTime)
+                    || !Arrays.equals(Files.readAllBytes(conflicting), conflictingBefore)
+                    || !Files.getLastModifiedTime(conflicting).equals(conflictingTime)) {
+                throw new AssertionError("Error formatting changed originals or existing archives");
+            }
+            try (var files = Files.list(directory)) {
+                if (!files.map(path -> path.getFileName().toString()).sorted().toList()
+                        .equals(List.of("conflicting.zip", "existing.zip", "notes.txt"))) {
+                    throw new AssertionError("Failed CLI commands created output folders or temporary files");
+                }
+            }
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void checkCliError(CliOutput result, int status, String message) {
+        String diagnostic = result.stderr().lines().filter(line -> line.startsWith("ByteShrink: ")).findFirst().orElse("");
+        if (result.status() != status || !result.stdout().isEmpty() || !diagnostic.equals("ByteShrink: " + message)
+                || result.stderr().chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r')) {
+            throw new AssertionError("CLI diagnostic did not preserve its status and single-line message: " + result);
+        }
     }
 
     private static void checkCliQuiet() throws Exception {
