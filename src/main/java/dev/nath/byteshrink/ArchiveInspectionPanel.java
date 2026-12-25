@@ -33,7 +33,7 @@ final class ArchiveInspectionPanel extends JPanel {
         heading.setFont(heading.getFont().deriveFont(Font.BOLD, 17f));
         NumberFormat numbers = NumberFormat.getIntegerInstance();
         summary.add(heading);
-        summary.add(new JLabel("Archive: " + result.archive()));
+        summary.add(new JLabel("Archive: " + ArchiveText.escape(result.archive().toString())));
         summary.add(new JLabel(result.fileCount() + " files • " + result.directoryCount() + " folders • "
                 + numbers.format(result.contentBytes()) + " content bytes • " + numbers.format(result.archiveBytes()) + " ZIP bytes"));
 

@@ -75,6 +75,7 @@ public final class ArchiveInspectorSmokeTest {
             check(!Files.exists(root.getParent().resolve("outside.txt")), "inspection extracted a parent-path entry");
             check(Arrays.equals(Files.readAllBytes(external), original), "inspection modified the ZIP");
             checkDesktopPanel(result);
+            checkDesktopArchivePaths(root, original);
             checkByteShrinkArchive(root);
 
             Path empty = root.resolve("empty.zip");
@@ -98,10 +99,47 @@ public final class ArchiveInspectorSmokeTest {
             checkCancellation(external, result.contentBytes(), original);
             checkChangedArchive(external);
             checkCli(root, external, corrupt, empty);
-            System.out.println("PASS: ZIP inspection (external and ByteShrink ZIPs, Unicode, empty entries, CRC corruption, duplicate names, cancellation, changed archives, read-only UI with name/type filtering, and packaged CLI)");
+            System.out.println("PASS: ZIP inspection (external and ByteShrink ZIPs, Unicode, empty entries, CRC corruption, duplicate names, cancellation, changed archives, escaped archive-path summaries, read-only UI with name/type filtering, and packaged CLI)");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void checkDesktopArchivePaths(Path root, byte[] original) throws Exception {
+        Path directory = Files.createDirectories(root.resolve("desktop-paths"));
+        Map<String, String> names = new LinkedHashMap<>();
+        names.put("ordinary.zip", "ordinary.zip");
+        names.put("café-猫.zip", "café-猫.zip");
+        if (java.io.File.separatorChar != '\\') {
+            names.put("backup\\copy\tline\nreturn\resc\u001B\u007F\u0085.zip",
+                    "backup\\\\copy\\u0009line\\u000Areturn\\u000Desc\\u001B\\u007F\\u0085.zip");
+        }
+        String displayedDirectory = directory.toString().replace("\\", "\\\\");
+        String displayedSeparator = java.io.File.separatorChar == '\\' ? "\\\\" : "/";
+        for (var name : names.entrySet()) {
+            Path archive = Files.write(directory.resolve(name.getKey()), original);
+            FileTime modified = Files.getLastModifiedTime(archive);
+            List<Path> before;
+            try (var paths = Files.walk(directory)) { before = paths.sorted().toList(); }
+            ArchiveInspector.Result result = new ArchiveInspector().inspect(archive, null, null);
+            String expected = "Archive: " + displayedDirectory + displayedSeparator + name.getValue();
+            SwingUtilities.invokeAndWait(() -> {
+                ArchiveInspectionPanel panel = new ArchiveInspectionPanel(result);
+                check(hasLabel(panel, expected), "desktop archive summary did not display the escaped literal path");
+                JTable table = findComponent(panel, JTable.class);
+                check(table != null && table.getRowCount() == result.entries().size(), "path formatting changed entry coverage");
+                for (int row = 0; row < table.getRowCount(); row++) {
+                    check(table.getValueAt(row, 0).equals(result.entries().get(row).displayName()),
+                            "archive-path formatting changed a displayed entry name");
+                }
+            });
+            check(result.archive().equals(archive), "display formatting changed the actual archive path");
+            check(Arrays.equals(Files.readAllBytes(archive), original) && Files.getLastModifiedTime(archive).equals(modified),
+                    "desktop archive-path display changed the ZIP bytes or modification time");
+            try (var paths = Files.walk(directory)) {
+                check(before.equals(paths.sorted().toList()), "desktop archive-path display renamed or extracted files");
             }
         }
     }
