@@ -36,6 +36,7 @@ import java.awt.datatransfer.DataFlavor;
 import java.io.File;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.DecimalFormat;
@@ -45,9 +46,9 @@ import java.util.concurrent.CancellationException;
 
 /** Desktop entry point for ByteShrink. */
 public final class ArchiveMateApp {
-    private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--compare] [--reproducible] [--dry-run] [--quiet] [--] <file-or-folder>...";
-    private static final String INSPECT_USAGE = "Usage: java -jar byteshrink.jar --inspect <archive.zip>";
-    private static final String VERIFY_USAGE = "Usage: java -jar byteshrink.jar --verify [--] <archive.zip> <original-file-or-folder>...";
+    private static final String CLI_USAGE = "Usage: java -jar byteshrink.jar --cli --output archive.zip [--level 0-9] [--target-mb size] [--compare] [--reproducible] [--dry-run] [--quiet] [--json] [--] <file-or-folder>...";
+    private static final String INSPECT_USAGE = "Usage: java -jar byteshrink.jar --inspect <archive.zip> [--json]";
+    private static final String VERIFY_USAGE = "Usage: java -jar byteshrink.jar --verify [--json] [--] <archive.zip> <original-file-or-folder>...";
 
     private final JFrame frame = new JFrame("ByteShrink — File Compressor");
     private final DefaultListModel<Path> inputModel = new DefaultListModel<>();
@@ -687,16 +688,18 @@ public final class ArchiveMateApp {
                   --reproducible     Sort entries and store fixed 2000-01-01 timestamps.
                   --dry-run          Preview entries and uncompressed sizes without creating files.
                   --quiet            Suppress compression progress; keep summaries and errors.
+                  --json             Print one UTF-8 JSON report instead of text (all CLI modes).
                   --help, -h          Show this help without opening the desktop app.
                   --                  Treat all remaining arguments as input paths.
 
                 Inspection mode:
-                  --inspect <path>     List and verify an existing ZIP without extracting or changing files.
+                  --inspect <path> [--json]
+                                       List and verify an existing ZIP without extracting or changing files.
                                        This is a standalone mode; do not combine it with --cli options.
                                        Use --inspect -- <path> for literal option-like filenames.
 
                 Source verification mode:
-                  --verify <zip> <originals>...
+                  --verify [--json] <zip> <originals>...
                                        Verify ZIP integrity and compare with original files/folders.
                                        Use the same top-level inputs as compression.
                                        Use -- before literal option-like paths.
@@ -706,6 +709,7 @@ public final class ArchiveMateApp {
                 Original input files are left untouched.
                 Unknown options are errors. Use -- before input paths that begin with -.
                 Preview reads metadata only; compression scans inputs again before writing.
+                JSON reports use schemaVersion 1. Progress and errors stay on standard error.
 
                 Example:
                   java -jar byteshrink.jar --cli --output backup.zip --level 9 ./Documents
@@ -713,20 +717,29 @@ public final class ArchiveMateApp {
     }
 
     private static void runInspectCli(String[] args) {
-        int pathIndex = args.length > 1 && "--".equals(args[1]) ? 2 : 1;
-        if (pathIndex == 1 && args.length > 1 && isHelp(args[1])) { printCliHelp(); return; }
-        if (args.length != pathIndex + 1 || args[pathIndex].isBlank()) {
+        List<String> paths = new ArrayList<>();
+        boolean json = false;
+        boolean literal = false;
+        for (int index = 1; index < args.length; index++) {
+            String value = args[index];
+            if (!literal && "--".equals(value)) { literal = true; continue; }
+            if (!literal && "--json".equals(value)) { json = true; continue; }
+            if (!literal && isHelp(value)) { printCliHelp(); return; }
+            paths.add(value);
+        }
+        if (paths.size() != 1 || paths.get(0).isBlank()) {
             System.err.println(INSPECT_USAGE);
             System.exit(2);
             return;
         }
         try {
-            ArchiveInspector.Result result = new ArchiveInspector().inspect(Path.of(args[pathIndex]),
+            ArchiveInspector.Result result = new ArchiveInspector().inspect(Path.of(paths.get(0)),
                     (done, total, detail) -> {
                         int percent = total == 0 ? 100 : (int) Math.min(100, Math.round(done * 100.0 / total));
                         System.err.print("\r" + percent + "%  " + detail + "       ");
                     }, () -> false);
             System.err.println();
+            if (json) { printJson(ArchiveJson.inspection(result)); return; }
             System.out.println("Verified ZIP: " + ArchiveText.escape(result.archive().toString()));
             System.out.println("Files: " + result.fileCount() + " | Folders: " + result.directoryCount()
                     + " | Contents: " + humanBytes(result.contentBytes()) + " | ZIP: " + humanBytes(result.archiveBytes()));
@@ -744,11 +757,14 @@ public final class ArchiveMateApp {
     private static void runVerifyCli(String[] args) {
         if (args.length > 1 && isHelp(args[1])) { printCliHelp(); return; }
         List<Path> paths = new ArrayList<>();
+        boolean json = false;
         try {
             boolean literal = false;
             for (int index = 1; index < args.length; index++) {
                 String value = args[index];
                 if (!literal && "--".equals(value)) { literal = true; continue; }
+                if (!literal && "--json".equals(value)) { json = true; continue; }
+                if (!literal && isHelp(value)) { printCliHelp(); return; }
                 if (value.isBlank()) throw new IllegalArgumentException("Archive and original paths must not be blank.");
                 if (!literal && value.startsWith("-")) {
                     throw new IllegalArgumentException("Unknown verification option: " + ArchiveText.escape(value)
@@ -768,14 +784,17 @@ public final class ArchiveMateApp {
             ArchiveSourceVerifier.Result result = new ArchiveSourceVerifier().verify(paths, archive,
                     detail -> System.err.print("\r" + detail + "       "), () -> false);
             System.err.println();
-            System.out.println("Verified ZIP: " + ArchiveText.escape(result.archive().toString()));
-            System.out.println("Source comparison: " + (result.matches() ? "MATCH" : "DIFFERENT"));
-            System.out.println("Matched entries: " + result.matchedEntries() + " | Differences: " + result.differences());
-            System.out.println("STATUS\tSOURCE_TYPE\tZIP_TYPE\tSOURCE_BYTES\tZIP_BYTES\tENTRY");
-            for (ArchiveSourceVerifier.Entry entry : result.entries()) {
-                System.out.println(entry.status() + "\t" + entry.sourceType() + "\t" + entry.zipType()
-                        + "\t" + (entry.sourceBytes() == null ? "-" : entry.sourceBytes().toString())
-                        + "\t" + (entry.zipBytes() == null ? "-" : entry.zipBytes().toString()) + "\t" + entry.displayName());
+            if (json) printJson(ArchiveJson.verification(result));
+            else {
+                System.out.println("Verified ZIP: " + ArchiveText.escape(result.archive().toString()));
+                System.out.println("Source comparison: " + (result.matches() ? "MATCH" : "DIFFERENT"));
+                System.out.println("Matched entries: " + result.matchedEntries() + " | Differences: " + result.differences());
+                System.out.println("STATUS\tSOURCE_TYPE\tZIP_TYPE\tSOURCE_BYTES\tZIP_BYTES\tENTRY");
+                for (ArchiveSourceVerifier.Entry entry : result.entries()) {
+                    System.out.println(entry.status() + "\t" + entry.sourceType() + "\t" + entry.zipType()
+                            + "\t" + (entry.sourceBytes() == null ? "-" : entry.sourceBytes().toString())
+                            + "\t" + (entry.zipBytes() == null ? "-" : entry.zipBytes().toString()) + "\t" + entry.displayName());
+                }
             }
             if (!result.matches()) System.exit(1);
         } catch (Exception error) {
@@ -789,6 +808,11 @@ public final class ArchiveMateApp {
             throw new IllegalArgumentException("Missing value for " + args[index - 1] + ".");
         }
         return args[index];
+    }
+
+    private static void printJson(String document) {
+        System.out.writeBytes((document + "\n").getBytes(StandardCharsets.UTF_8));
+        System.out.flush();
     }
 
     private static void printPreview(ArchiveService.Preview preview) {
@@ -833,6 +857,7 @@ public final class ArchiveMateApp {
         boolean compareLevels = false;
         boolean reproducible = false;
         boolean quiet = false;
+        boolean json = false;
         List<Path> inputs = new ArrayList<>();
         try {
             boolean inputPathsOnly = false;
@@ -850,6 +875,7 @@ public final class ArchiveMateApp {
                     case "--compare" -> compareLevels = true;
                     case "--reproducible" -> reproducible = true;
                     case "--quiet" -> quiet = true;
+                    case "--json" -> json = true;
                     case "--" -> inputPathsOnly = true;
                     default -> {
                         if (args[i].startsWith("-")) {
@@ -862,7 +888,9 @@ public final class ArchiveMateApp {
             }
             if (output == null) throw new IllegalArgumentException("Specify --output archive.zip.");
             if (dryRun) {
-                printPreview(new ArchiveService().preview(inputs, output, level, targetBytes, compareLevels, reproducible, () -> false));
+                ArchiveService.Preview preview = new ArchiveService().preview(inputs, output, level, targetBytes, compareLevels, reproducible, () -> false);
+                if (json) printJson(ArchiveJson.preview(preview));
+                else printPreview(preview);
                 return;
             }
             ArchiveService.ProgressListener progress = quiet ? null : (step, steps, done, total, detail) -> {
@@ -872,6 +900,7 @@ public final class ArchiveMateApp {
             ArchiveService.Result result = new ArchiveService().compress(inputs, output, level, targetBytes, compareLevels, reproducible,
                     progress, () -> false);
             if (!quiet) System.err.println();
+            if (json) { printJson(ArchiveJson.compression(result)); return; }
             System.out.println("Created and verified " + ArchiveText.escape(result.archive().toString()));
             System.out.println("Input: " + humanBytes(result.inputBytes()) + " | ZIP: " + humanBytes(result.archiveBytes()));
             System.out.println(result.bytesSaved() >= 0 ? "Saved " + humanBytes(result.bytesSaved())

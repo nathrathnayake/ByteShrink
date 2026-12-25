@@ -19,6 +19,7 @@ ByteShrink is a small Java 17 desktop app and command-line tool for making **los
 - Validates inputs before creating output folders, keeping newly created output folders out of the ZIP.
 - Previews the planned ZIP entries, source paths, and uncompressed sizes without creating or replacing files.
 - Includes a command-line mode for scripts and headless systems.
+- Emits versioned UTF-8 JSON reports for compression, previews, ZIP inspection, and comparison with originals.
 - Inspects existing ZIPs, lists their contents, and verifies every entry's size and CRC without extracting or changing files.
 - Verifies an existing ZIP against its original files and folders, reporting exact content and entry differences without changing either side.
 
@@ -98,6 +99,75 @@ Unknown options such as `--levle` or `-x` produce an error naming the option and
 CLI compression progress and successful archive-path summaries escape backslashes as `\\` and control characters as `\uXXXX`. For example, a newline in a filename displays as `\u000A`, keeping filenames from inserting extra status lines or terminal control sequences. This formatting affects console text only; source/output paths and stored ZIP names and bytes retain their existing behavior.
 
 CLI error messages also display control characters as `\uXXXX`, including errors in compression, dry runs, inspection, and verification against originals. A rejected path or argument containing a newline, tab, or Escape character stays within its diagnostic line. Existing backslashes and already-escaped ZIP entry labels are retained. This changes error text only; exit statuses and file handling are unchanged.
+
+## JSON reports for scripts
+
+Add `--json` to any CLI mode to print **one JSON object followed by a newline** on standard output. Text summaries and tables remain the default. JSON is always written as UTF-8, including when the JVM's default character encoding differs. Progress and errors remain on standard error; `--quiet` can suppress compression progress as usual.
+
+```bash
+# Compare all levels, save a reproducible ZIP, and capture its complete results:
+./run.sh --cli --json --quiet --compare --reproducible --output backup.zip ./project > compression.json
+
+# Validate and describe the planned entries without creating an archive:
+./run.sh --cli --json --dry-run --output backup.zip ./project > plan.json
+
+# Verify an existing ZIP and report all entry metadata:
+./run.sh --inspect --json backup.zip > inspection.json
+
+# Compare the verified ZIP with the original inputs:
+./run.sh --verify --json backup.zip ./project > verification.json
+```
+
+Use distinct paths for the ZIP and report files, and keep reports outside selected input folders. Shell redirection creates the report file before ByteShrink runs.
+
+`--json` takes no value and must appear before `--`. Arguments after `--` remain literal paths, including a file named `--json`:
+
+```bash
+./run.sh --cli --json --quiet --output flags.zip -- --json
+./run.sh --inspect --json -- --json
+./run.sh --verify --json flags.zip -- --json
+```
+
+Help flags before `--` still print help text. Without `--json`, existing text output and exit statuses are preserved.
+
+### Schema version 1
+
+Every document contains `schemaVersion` (integer `1`), `operation` (`compress`, `preview`, `inspect`, or `verify`), and `archive` (the absolute archive path). JSON strings decode to literal filesystem paths and stored ZIP names, with quotes, backslashes, control characters, and Unicode represented using JSON string encoding. Source filenames containing literal backslashes still follow ByteShrink's existing ZIP-name cleaning rules.
+
+| Operation | Other fields | Array contents |
+|---|---|---|
+| `compress` | `inputBytes`, `archiveBytes`, `bytesSaved`, `fileCount`, `directoryCount`, saved `level`, `targetBytes`, `targetMet`, `reproducible`, `trials` | Each trial has `level`, `archiveBytes`, `bytesSaved`, `targetMet`, and boolean `selected`. Exactly one trial is selected. |
+| `preview` | `inputBytes`, `fileCount`, `directoryCount`, requested `level`, `targetBytes`, `compareLevels`, `reproducible`, `entries` | Each planned entry has `name`, absolute `source`, boolean `directory`, and `size` in bytes. Folder sizes are zero. |
+| `inspect` | `archiveBytes`, `contentBytes`, `fileCount`, `directoryCount`, `entries` | Each verified entry has `name`, boolean `directory`, `size`, `compressedSize`, and unsigned integer `crc32`. |
+| `verify` | `archiveBytes`, boolean `matches`, `matchedEntries`, `differences`, `entries` | Each entry has `name`, `status`, `source`, `sourceType`, `zipType`, `sourceBytes`, and `zipBytes`. |
+
+`targetBytes` and `targetMet` are `null` when no target was requested. Savings can be negative. With a target, `targetMet` is a boolean for the saved ZIP and for each trial. Preview is metadata only and has no measured `archiveBytes` or target outcome. `compareLevels` is also true when a target implies all-level comparison.
+
+Verification statuses are `MATCH`, `MISSING_FROM_ZIP`, `EXTRA_IN_ZIP`, `TYPE_MISMATCH`, and `CONTENT_MISMATCH`. Present types are `FILE` or `DIR`; an absent side has a `null` type and byte count. `source` is `null` for an extra ZIP entry. Names are compared using the same source-to-entry mapping as compression.
+
+For example, a metadata-only preview of a five-byte file could return:
+
+```json
+{
+  "schemaVersion": 1,
+  "operation": "preview",
+  "archive": "/absolute/backup.zip",
+  "inputBytes": 5,
+  "fileCount": 1,
+  "directoryCount": 0,
+  "level": 9,
+  "targetBytes": null,
+  "compareLevels": false,
+  "reproducible": false,
+  "entries": [
+    {"name": "notes.txt", "source": "/absolute/notes.txt", "directory": false, "size": 5}
+  ]
+}
+```
+
+All byte counts and CRC values are JSON integers. Use an integer-capable parser for full 64-bit byte counts; JavaScript `Number` can round integers above 9,007,199,254,740,991. Consumers should read fields by name and tolerate additional fields. Reports are assembled in memory, so very large entry lists need additional memory for the JSON document.
+
+Successful commands exit with status **0**. A completed verification with differences exits with status **1** and includes the full JSON report with `matches: false`. Validation, I/O, or integrity failures leave standard output empty and print an error to standard error. Inspection/verification syntax errors use status **2**; compression validation errors use status **1**. No error JSON is emitted. JSON reporting does not change compression settings, lossless verification, original-file protection, or the read-only behavior of preview/inspection/source verification.
 
 ## Compare levels and review the results
 
@@ -299,6 +369,7 @@ Preview checks compare file hashes, modification times, and folder trees before 
 Comparison checks cross-check all ten reported sizes against independently created single-level ZIPs, verify the selected ZIP byte for byte, exercise equal-size tie selection and target outcomes, and check immutable results, read-only desktop sorting, packaged CLI reports, no-write previews, literal flag filenames, cancellation, changed-source safety, and temporary-file cleanup.
 Source-verification checks cover all-level ByteShrink ZIPs and independently written ZIPs, Unicode and empty entries, overlapping/duplicate inputs, archive exclusion, all five status codes, same-size/same-mtime edits beyond two buffers, corrupt extra entries, conflicting paths, unsupported links, initial/streaming cancellation and interruption, changing originals and archives, immutable results, headless table sorting and combined name/difference filtering, literal punctuation and escaped/Unicode names, reset behavior, and packaged CLI exit codes and literal filenames. File hashes, modification times, and folder trees check that successful, mismatched, cancelled, and failed reads and report searches preserve data and do not extract or create files.
 Reproducibility checks compare complete ZIP bytes from equivalent source trees with different creation/selection orders and timestamps, then rebuild in single-level, comparison, and target-size modes. They verify fixed entry times and sorted names, byte-for-byte source agreement, no-write previews, legacy defaults and constructors, read-only desktop reports, packaged CLI output across UTC/Auckland/Los Angeles JVM timezones, literal flag filenames, invalid arguments, cancellation, changing-input safety, and temporary-file cleanup.
+JSON checks independently decode every report type, check the versioned field contract, exact 64-bit integers, null values, unsigned CRCs, escaped text and Unicode, and all five verification statuses. Packaged JAR checks run with a US-ASCII default JVM encoding to verify UTF-8 JSON, default text output, single-level/all-level/target/reproducible byte identity, no-write previews and verification, literal `--json` filenames, help, syntax and integrity failures, exit codes, unchanged original/archive bytes and modification times, and no temporary files left behind. The JSON suite is included in `./test.sh` and requires no third-party libraries or extra runtimes.
 
 ## ZIP level guide
 
